@@ -1,0 +1,10 @@
+{% extends "base.html" %}{% import "_macros.html" as m with context %}
+{% block title %}{{ f.name }}{% endblock %}
+{% block main %}
+<p class="up"><a href="{{ record_path(r.uri) }}">{{ r.title }}</a></p>
+<h1>{{ f.name }}</h1>
+{% if f.path is none %}<p>This is a link: {% if f.url | safe_url %}<a href="{{ f.url }}">{{ f.url }}</a>{% else %}{{ f.url }}{% endif %}</p>
+{% elif f.present %}<p class="error">This file is not where it should be, so it is not served.</p>
+{% else %}<p>Its content is not on this computer{% if f.size %} ({{ f.size | filesizeformat }}){% endif %}.</p>
+<p>{{ m.button("/do/get", "Get it and read it", {"file": f.file_id, "text": 1}) }}{% if f.url | safe_url %} <a href="{{ f.url }}">original</a>{% endif %}</p>{% endif %}
+{% endblock %}

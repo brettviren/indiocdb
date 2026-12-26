@@ -1,0 +1,11 @@
+{% extends "base.html" %}{% import "_macros.html" as m with context %}
+{% block title %}People{% endblock %}
+{% block main %}
+<h1>People</h1>
+{% if waiting %}<p><a href="/people/suggestions">{{ waiting }} {{ "name" if waiting == 1 else "names" }} to decide on</a></p>{% endif %}
+<form class="bar"><label>Name <input type="search" name="name" value="{{ name }}"></label><button>Find</button></form>
+<table><thead><tr><th>Name</th><th class="n">Records</th><th>Sites</th></tr></thead><tbody>
+{% for p in people %}<tr><td><a href="/people/{{ p.person_id }}">{{ p.name }}</a>{% if p.is_me %} (you){% endif %}</td><td class="n">{{ p.records }}</td><td>{{ p.accounts | map(attribute="label") | unique | join(", ") }}</td></tr>{% endfor %}
+</tbody></table>
+{% if not people %}<p>Nobody{% if name %} by that name{% endif %} is known here.</p>{% endif %}
+{% endblock %}

@@ -1,0 +1,12 @@
+{% extends "base.html" %}{% import "_macros.html" as m with context %}
+{% block title %}Jobs{% endblock %}
+{% block head %}{% if active %}<meta http-equiv="refresh" content="3">{% endif %}{% endblock %}
+{% block main %}
+<h1>Jobs</h1>
+{% if active %}<p class="dim">This page reloads while something runs.</p>{% endif %}
+{% if jobs %}<table><thead><tr><th>Job</th><th>State</th><th>What it came to</th><th></th></tr></thead><tbody>
+{% for j in jobs %}<tr><td>{{ j.what }}<br><span class="dim">{{ j.created_at | ago }}</span></td><td class="state-{{ j.state }}">{{ j.state }}</td>
+<td>{% if j.error %}<span class="error">{{ j.error }}</span>{% elif j.active %}{{ j.message }}{% if j.total %} <progress value="{{ j.done or 0 }}" max="{{ j.total }}">{{ j.done }}/{{ j.total }}</progress>{% endif %}{% else %}<span class="text">{{ j.result }}</span>{% endif %}</td>
+<td>{% if j.active %}{{ m.button("/do/cancel", "Cancel", {"job": j.job_id}) }}{% elif j.state == "failed" and "confirm_requests" in (j.error or "") %}{{ m.button("/do/fetch", "Fetch anyway", {"job": j.job_id}) }}{% elif j.state in ("failed", "cancelled") %}{{ m.button("/do/fetch", "Try again", {"job": j.job_id}) }}{% endif %}</td></tr>{% endfor %}
+</tbody></table>{% else %}<p>Nothing was asked for yet.</p>{% endif %}
+{% endblock %}

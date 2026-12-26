@@ -1,0 +1,68 @@
+[project]
+name = "indiocdb"
+version = "0.1.0"
+description = "A personal catalog of DocDB and Indico instances: lazy fetch, search, views and feeds"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Brett Viren" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "click>=8.1",
+    "git-annex-remote-docdb @ git+https://github.com/brettviren/git-annex-remote-docdb",
+    "git-annex-remote-indico @ git+https://github.com/brettviren/git-annex-remote-indico",
+    # Reads DocDB's calendar and writes iCal feeds.
+    "icalendar>=6",
+    # Nearest-neighbour search over embeddings; without it vectors are compared in Python.
+    "sqlite-vec>=0.1.9",
+    # Edits config.toml for `site add` and `site remove`, keeping its comments.
+    "tomlkit>=0.13",
+    # Time zones where the system has no database of them.
+    "tzdata; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+web = ["flask>=3.0"]
+tui = ["textual>=1.0"]
+# AGPL-3.0, so not a default: pdftotext is used without it.
+pdf = ["pymupdf>=1.24"]
+pptx = ["python-pptx>=1.0"]
+llm = ["llm>=0.26"]
+
+[project.scripts]
+indiocdb = "indiocdb.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+    "pytest-timeout>=2.3",
+    "pytest-xdist>=3.6",
+    # Read the feeds back, independently of what wrote them.
+    "feedparser>=6",
+    "vobject>=0.9",
+    "indiocdb[web,tui,pdf,pptx,llm]",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.32,<0.15.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "real: needs real sites and credentials (skipped unless --real is given)",
+]
+addopts = "--strict-markers"
+timeout = 60
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "W", "SIM"]
+ignore = ["SIM105", "SIM108", "SIM117", "B008"]

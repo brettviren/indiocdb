@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}indiocdb{% endblock %}</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+{% block head %}{% endblock %}
+</head>
+<body>
+{% if not bare %}
+<header>
+<a class="home" href="/">indiocdb</a>
+<form action="/search" role="search"><input type="search" name="q" value="{{ q_search or '' }}" placeholder="Search texts, titles, people" aria-label="Search"><button>Search</button></form>
+<nav>
+<a href="/ls?q=when:this-week">List</a>
+<a href="/calendar">Calendar</a>
+<a href="/people">People</a>
+{% for s in sites() %}<a href="/site/{{ s.name }}">{{ s.label }}</a>
+{% endfor %}
+<a href="/jobs">Jobs</a>
+</nav>
+</header>
+{% endif %}
+<main>{% block main %}{% endblock %}</main>
+</body>
+</html>

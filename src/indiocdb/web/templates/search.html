@@ -1,0 +1,19 @@
+{% extends "base.html" %}{% import "_macros.html" as m with context %}
+{% set q_search = q %}
+{% block title %}{{ q or "Search" }}{% endblock %}
+{% block main %}
+<h1>Search</h1>
+<form action="/search" class="bar">
+<label>For <input type="search" name="q" value="{{ q }}" autofocus></label>
+<label>Among <input name="in" value="{{ within }}" placeholder="site:dune when:2026"></label>
+<label>By <select name="by">{% for k, t in (("auto", "words and meaning"), ("words", "words"), ("meaning", "meaning")) %}<option value="{{ k }}"{% if by == k %} selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>
+<button>Search</button>
+</form>
+{% if found %}
+<p class="dim">{{ found.hits | length | records }}, by {{ found.by | join(" and ") }}. {{ found.notes | join(" ") }}</p>
+{% if found.facets %}
+<dl class="facets">{% for key, values in found.facets.items() if values %}<dt>{{ key | capitalize }}</dt><dd>{% for v, n in values.items() %}<a href="{{ narrower(key, v) }}">{{ v }}</a> <span class="dim">{{ n }}</span> {% endfor %}</dd>{% endfor %}</dl>
+{% endif %}
+{% if found.hits %}{{ m.hits(found) }}{% else %}<p>Nothing has these words. Only what was fetched can be found, and files only once their text is read.</p>{% endif %}
+{% endif %}
+{% endblock %}

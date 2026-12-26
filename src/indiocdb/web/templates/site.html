@@ -1,0 +1,20 @@
+{% extends "base.html" %}{% import "_macros.html" as m with context %}
+{% block title %}{{ path[-1][1] if path else site.label }}{% endblock %}
+{% macro taxon(t) %}<li><a href="/site/{{ site.name }}/{{ t.kind }}/{{ t.number }}">{{ t.name }}</a> <span class="dim">{% if t.kind not in ("topic", "category") %}{{ t.kind }}, {% endif %}{% if t.records %}{{ t.records | records }}, {% endif %}{{ "asked " ~ (t.asked_at | ago) if t.asked_at else "not fetched" }}</span>{% if t.parts %}<ul>{% for p in t.parts %}{{ taxon(p) }}{% endfor %}</ul>{% endif %}</li>{% endmacro %}
+{% block main %}
+{% if path %}<p class="up"><a href="/site/{{ site.name }}">{{ site.label }}</a>{% for n, name in path[:-1] %} / <a href="/site/{{ site.name }}/{{ kind }}/{{ n }}">{{ name }}</a>{% endfor %}</p>{% endif %}
+<h1>{{ path[-1][1] if path else site.label }}</h1>
+{% set unit = "topics" if site.backend == "docdb" else "categories" %}
+{% if kind %}<p>{% if site.backend == "indico" and kind == "category" %}<a href="{{ site.url }}/category/{{ number }}/">Original page</a>, {% endif %}<a href="{{ ls_url(query) }}">list all of it</a></p>{% endif %}
+<form method="post" action="/do/fetch" class="fields">{{ m.hidden() }}
+<input type="hidden" name="site" value="{{ site.name }}">
+{% if selector %}<input type="hidden" name="selector" value="{{ selector }}">
+{% else %}<label>What <input name="selector" required placeholder="{{ 'topic:12, author:"Jane Doe", changed, or a page’s address' if site.backend == 'docdb' else 'category:201, event:27078, or a page’s address' }}"></label>{% endif %}
+<label>Days <input name="when" placeholder="this-month, 2026-10, -7d..+30d"></label>
+<label class="check"><input type="checkbox" name="text" value="1"> with the text of its files</label>
+<button>Fetch</button></form>
+<form class="bar"><label>Find among {{ unit }} known here <input type="search" name="find" value="{{ find }}"></label><button>Find</button></form>
+{% if taxa %}<ul class="tree">{% for t in taxa %}{{ taxon(t) }}{% endfor %}</ul>{% elif not kind or find %}<p>No {{ unit }} known here{% if find %} by that name{% endif %}.</p>{% endif %}
+{{ m.button("/do/taxa", "Ask the site for its " ~ unit, {"site": site.name, "category": number or 0}) }}
+{% if listing and listing.items %}<h2>Latest</h2><ul class="records">{% for i in listing.items %}<li>{{ m.line(i) }}</li>{% endfor %}</ul>{% endif %}
+{% endblock %}

@@ -1,0 +1,32 @@
+{% extends "base.html" %}{% import "_macros.html" as m with context %}
+{% block title %}{{ q or "Everything" }}{% endblock %}
+{% block main %}
+<h1>List</h1>
+<form action="/ls" class="bar">
+<label class="wide">Query <input name="q" value="{{ q }}" placeholder='person:"Jane Doe" when:this-month' autofocus></label>
+<label>Layout <select name="layout">{% for l in layouts %}<option{% if l == layout %} selected{% endif %}>{{ l }}</option>{% endfor %}</select></label>
+<label>Order <select name="sort">{% for k, t in (("date", "by date"), ("-date", "latest first"), ("modified", "last changed"), ("seen", "last found"), ("title", "by title")) %}<option value="{{ k }}"{% if k == sort %} selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>
+<button>List</button>
+</form>
+<p class="dim">{{ listing.total | records }}{% if listing.total > listing.items | length %}, {{ offset + 1 }} to {{ offset + listing.items | length }} shown{% endif %}</p>
+{{ m.coverage(note, q, listing.notes) }}
+{{ m.records(listing.items, layout) }}
+<p>{% if offset %}<a href="{{ here(offset=[offset - page, 0] | max) }}">Earlier</a>{% endif %}
+{% if offset + page < listing.total %}<a href="{{ here(offset=offset + page) }}">More</a>{% endif %}</p>
+{% if listing.total %}<p>{{ m.button("/do/get", "Get the files of all these, and read them", {"query": q, "text": 1}) }}</p>{% endif %}
+<details><summary>Save as a view</summary>
+<form method="post" action="/do/view" class="fields">{{ m.hidden() }}
+<input type="hidden" name="query" value="{{ q }}"><input type="hidden" name="layout" value="{{ layout }}"><input type="hidden" name="sort" value="{{ sort }}">
+<label>Name <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9._\-]*"></label>
+<label>Title <input name="title"></label>
+<label>Refresh when older than <input name="max_age" placeholder="never; or 1h, 2d"></label>
+<button>Save view</button></form></details>
+<details><summary>How to write a query</summary>
+<p>Terms side by side must all hold; <code>or</code>, <code>not</code> and brackets work as usual.</p>
+<ul><li><code>person:"Jane Doe"</code>, <code>speaker:</code>, <code>author:</code>, <code>person:me</code></li>
+<li><code>when:today</code>, <code>this-week</code>, <code>2026-12</code>, <code>-7d..+14d</code></li>
+<li><code>kind:event</code>, <code>document</code>, <code>contribution</code></li>
+<li><code>site:NAME</code>, <code>in:SCOPE</code>, <code>topic:"…"</code>, <code>category:"…"</code></li>
+<li><code>type:pdf</code>, <code>has:file</code>, <code>has:text</code>, <code>is:gone</code></li>
+<li>any other word is looked for in the texts</li></ul></details>
+{% endblock %}

@@ -1,0 +1,37 @@
+{% extends "base.html" %}{% import "_macros.html" as m with context %}
+{% block title %}{{ r.title }}{% endblock %}
+{% block main %}
+{% if r.parent %}<p class="up"><a href="{{ record_path(r.parent[0]) }}">{{ r.parent[1] or r.parent[0] }}</a></p>{% endif %}
+<h1>{{ r.title or r.uri }}</h1>
+<p>{{ m.flags(r) }}</p>
+{% if job %}<div class="notice">Only the listing of this event was here; the rest is being fetched. <a href="{{ request.path }}">Reload</a> in a moment.</div>{% endif %}
+<dl>
+{% if when(r) %}<dt>When</dt><dd>{{ when(r) }}</dd>{% endif %}
+{% if r.location %}<dt>Where</dt><dd>{{ r.location }}</dd>{% endif %}
+{% for role, group in r.people | groupby("role") %}<dt>{{ role | capitalize }}</dt><dd>{% for p in group %}{% if p.person_id %}<a href="/people/{{ p.person_id }}">{{ p.name }}</a>{% else %}{{ p.name }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</dd>{% endfor %}
+{% if r.where %}<dt>Filed in</dt><dd>{{ r.where | join(" / ") }}</dd>{% endif %}
+<dt>Site</dt><dd>{{ r.label }}{% if r.url | safe_url %}: <a href="{{ r.url }}">original page</a>{% endif %}</dd>
+{% if r.doctype %}<dt>Type</dt><dd>{{ r.doctype }}</dd>{% endif %}
+{% if r.version is not none %}<dt>Version</dt><dd>{{ r.version }}, changed {{ r.modified_at | moment }}{% if d.versions | length > 1 %} <span class="dim">({% for v, day in d.versions %}v{{ v }} {{ day }}{% if not loop.last %}, {% endif %}{% endfor %})</span>{% endif %}</dd>{% endif %}
+</dl>
+{% if r.abstract %}<div class="text">{{ r.abstract }}</div>{% endif %}
+{% for name, s in d.summaries %}<h2>Summary{% if name %} of {{ name }}{% endif %}</h2><p class="dim">Written by a machine ({{ s.model }}). It has not seen the figures.</p><div class="text">{{ s.text }}</div>{% endfor %}
+{% set current = r.files | selectattr("current") | list %}
+{% if current %}
+<h2>Files</h2>
+<table><tbody>{% for f in current %}<tr>
+<td>{% if f.path is none %}{% if f.url | safe_url %}<a href="{{ f.url }}">{{ f.name }}</a> <span class="dim">link</span>{% else %}{{ f.name }}{% endif %}{% else %}<a href="/file/{{ f.file_id }}">{{ f.name }}</a>{% endif %}{% if f.description and f.description != f.name %} <span class="dim">{{ f.description }}</span>{% endif %}</td>
+<td class="n">{% if f.size %}{{ f.size | filesizeformat }}{% endif %}</td>
+<td>{% if f.path is none %}{% elif f.present %}<code class="path">{{ f.path }}</code>{% else %}not here{% endif %}{% if f.has_text %} <span class="dim">read</span>{% endif %}</td>
+<td>{% if f.url | safe_url and f.path is not none %}<a href="{{ f.url }}">original</a>{% endif %}</td></tr>{% endfor %}</tbody></table>
+{% endif %}
+<p>{% if current or d.parts %}{{ m.button("/do/get", "Get files and read them", {"uri": r.uri, "text": 1}) }}{% endif %}
+{% if r.kind in ("document", "event") %}{{ m.button("/do/fetch", "Fetch again", {"site": r.site, "selector": r.url, "force": 1}) }}{% endif %}
+{% if current | selectattr("present") | list %}{{ m.button("/do/drop", "Drop local files", {"uri": r.uri}) }}{% endif %}
+<a href="/similar/{{ record_path(r.uri)[3:] }}">Similar records</a></p>
+{% if d.parts %}<h2>Contents</h2><ul class="records">{% for p in d.parts %}<li>{{ m.line(p, false) }}</li>{% endfor %}</ul>{% endif %}
+{% if d.relations %}<h2>Related</h2><ul class="records">{% for rel, o in d.relations %}<li><span class="dim">{{ rel }}</span> <a href="{{ record_path(o.uri) }}">{{ o.title or o.uri }}</a> <span class="dim">{{ o.label }}</span></li>{% endfor %}</ul>{% endif %}
+{% for t in d.texts %}<details{% if t.source == "minutes" %} open{% endif %}><summary>{{ "Minutes" if t.source == "minutes" else "Text of " ~ t.label }}</summary>
+{% for label, heading, body, page in t.units %}<section class="unit"><h3>{% if t.file_id %}<a href="/file/{{ t.file_id }}{% if page %}#page={{ page }}{% endif %}">{{ label }}</a>{% else %}{{ label }}{% endif %}</h3><div class="text">{{ body }}</div></section>{% endfor %}</details>{% endfor %}
+<p class="dim"><code>{{ r.uri }}</code></p>
+{% endblock %}

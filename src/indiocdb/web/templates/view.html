@@ -1,0 +1,16 @@
+{% extends "base.html" %}{% import "_macros.html" as m with context %}
+{% block title %}{{ v.title }}{% endblock %}
+{% block head %}<link rel="alternate" type="application/rss+xml" title="{{ v.title }}" href="{{ feeds.rss }}">{% endblock %}
+{% block main %}
+<h1>{{ v.title }}</h1>
+<p class="dim">{{ listing.total | records }} for <a href="{{ ls_url(v.query, layout=v.layout, sort=v.sort) }}"><code>{{ v.query or "everything" }}</code></a>{% if listing.total > listing.items | length %}, the first {{ listing.items | length }} shown{% endif %}</p>
+{% if refreshing %}<div class="notice">This was fetched too long ago and is being refreshed. <a href="/jobs">Jobs</a></div>{% endif %}
+{{ m.coverage(note, v.query, listing.notes) }}
+{{ m.records(listing.items, v.layout) }}
+<h2>Feeds</h2>
+<p>These addresses need no login. Whoever has one can read this view, and only this view.</p>
+<ul class="records"><li><a href="{{ feeds.rss }}">RSS</a></li><li><a href="{{ feeds.ics }}">Calendar (iCal)</a></li></ul>
+<p>{{ m.button("/do/view/refresh", "Refresh now", {"name": v.name}) }}
+{{ m.button("/do/view/reset", "Cancel these feed addresses", {"name": v.name}) }}
+{{ m.button("/do/view/remove", "Remove view", {"name": v.name}, "danger") }}</p>
+{% endblock %}

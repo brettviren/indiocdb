@@ -1,0 +1,15 @@
+{% extends "base.html" %}{% import "_macros.html" as m with context %}
+{% block title %}Names to decide on{% endblock %}
+{% block main %}
+<p class="up"><a href="/people">People</a></p>
+<h1>Names to decide on</h1>
+{{ m.undo_bar(undo, "/people/suggestions") }}
+{% for c in cards %}
+<form method="post" action="/do/people" class="card">{{ m.hidden() }}<input type="hidden" name="next" value="/people/suggestions">
+<h2>{{ c.name }}</h2>
+<table><tbody>{% for a in c.accounts %}<tr><td><label class="check"><input type="checkbox" name="account" value="{{ a.account_id }}" checked> {{ loop.index }}. {{ a.name }}</label></td><td>{{ a.label }}</td><td>{{ a.affiliation or "" }}</td><td>{{ a.records | records }}{% if a.latest %}, latest “{{ a.latest }}”{% endif %}</td></tr>{% endfor %}</tbody></table>
+{% if c.evidence %}<ul class="dim">{% for e in c.evidence %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+<button name="what" value="same">The ticked are one person</button> <button name="what" value="different">The ticked are different people</button>
+</form>
+{% else %}<p>Nothing to decide.</p>{% endfor %}
+{% endblock %}

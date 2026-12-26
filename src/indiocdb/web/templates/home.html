@@ -1,0 +1,21 @@
+{% extends "base.html" %}{% import "_macros.html" as m with context %}
+{% block main %}
+{% if not status.sites %}
+<h1>No sites yet</h1>
+<p>Add one in a terminal, then reload this page:</p>
+<pre>indiocdb site add NAME https://indico.example.org
+indiocdb site check NAME</pre>
+{% else %}
+<h1>Today</h1>
+{% if today.items %}{{ m.tree(agenda(today.items)[-1][1]) }}{% else %}<p>No events today, as far as is known here.</p>{% endif %}
+{{ m.coverage(note, "kind:event when:today") }}
+<h2>Views</h2>
+{% if views %}<ul class="records">{% for v in views %}<li><a href="/view/{{ v.name }}">{{ v.title }}</a> <code class="dim">{{ v.query }}</code></li>{% endfor %}</ul>
+{% else %}<p>None saved. <a href="/ls?q=when:this-week">List something</a>, then save it as a view.</p>{% endif %}
+<h2>Sites</h2>
+<table><thead><tr><th>Site</th><th class="n">Records</th><th>Last asked</th></tr></thead><tbody>
+{% for s in status.sites %}<tr><td><a href="/site/{{ s.name }}">{{ s.label }}</a></td><td class="n">{{ s.records }}</td><td>{{ s.asked_at | ago if s.asked_at else "never" }}</td></tr>{% endfor %}
+</tbody></table>
+<p class="dim">{{ status.files_here }} of {{ status.files }} files are here, {{ status.files_read }} read. {% if status.suggestions %}<a href="/people/suggestions">Names to decide on</a>.{% endif %}</p>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,12 @@
+{% extends "base.html" %}{% import "_macros.html" as m with context %}
+{% block title %}{{ first.strftime("%B %Y") }}{% endblock %}
+{% block main %}
+<h1>{{ first.strftime("%B %Y") }}</h1>
+<form class="bar"><a href="{{ here(month=before) }}">Previous</a> <a href="{{ here(month=none) }}">This month</a> <a href="{{ here(month=after) }}">Next</a>
+<input type="hidden" name="month" value="{{ first.strftime('%Y-%m') }}"><label>Only <input name="q" value="{{ q }}" placeholder="in:dune"></label><button>Show</button></form>
+{{ m.coverage(note, query, listing.notes) }}
+<table class="month"><thead><tr>{% for w in weekdays %}<th>{{ w }}</th>{% endfor %}</tr></thead><tbody>
+{% for week in grid %}<tr>{% for day in week %}<td class="{{ 'other' if day.month != first.month }}{{ ' today' if day == today }}"><a class="day" href="{{ ls_url(('(' ~ q ~ ') ' if q else '') ~ 'when:' ~ day.isoformat(), layout='agenda') }}">{{ day.day }}</a>
+{% for i in days.get(day.isoformat(), []) %}<a class="event" href="{{ record_path(i.uri) }}" title="{{ i.title }} ({{ i.label }})">{{ clock(i.start_at) if i.first_day == day.isoformat() and not i.all_day }} {{ i.title }}</a>{% endfor %}</td>{% endfor %}</tr>{% endfor %}
+</tbody></table>
+{% endblock %}

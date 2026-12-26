@@ -1,0 +1,66 @@
+{% macro hidden() %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
+
+{% macro button(action, label, values={}, class="") %}
+<form method="post" action="{{ action }}" class="inline">{{ hidden() }}
+{% for k, v in values.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+<button class="{{ class }}">{{ label }}</button></form>
+{% endmacro %}
+
+{% macro flags(r) %}
+{% if r.gone_at %}<span class="flag">gone from the site</span>{% endif %}
+{% if r.depth == "list" %}<span class="flag" title="Only what the listing says is here">listed only</span>{% endif %}
+{% if r.protected is not false %}<span class="flag" title="{{ 'Protected at the site' if r.protected else 'The site does not say; treated as protected' }}">protected</span>{% endif %}
+{% endmacro %}
+
+{% macro line(r, day=true, continued=false) %}
+<span class="time">{{ when(r) if day else "…" if continued else clock(r.start_at) }}</span>
+<a href="{{ record_path(r.uri) }}">{{ r.title or r.uri }}</a>
+<span class="dim">{{ [names(r), r.location or "", r.label] | select | join(" · ") }}</span>
+{% for f in r.files if f.current and f.present %}{% if loop.index < 4 %}<a class="file" href="/file/{{ f.file_id }}">{{ f.name }}</a>{% endif %}{% endfor %}
+{% if r.gone_at or r.depth == "list" %}{{ flags(r) }}{% endif %}
+{% endmacro %}
+
+{% macro tree(nodes) %}
+<ul class="records">{% for n in nodes %}<li>{{ line(n.item, false, n.continued) }}{% if n.parts %}{{ tree(n.parts) }}{% endif %}</li>{% endfor %}</ul>
+{% endmacro %}
+
+{% macro records(items, layout="list") %}
+{% if layout == "agenda" %}
+{% for day, nodes in agenda(items) %}<h2>{{ day | day_name }}</h2>{{ tree(nodes) }}{% endfor %}
+{% elif layout == "people" %}
+{% for name, person, theirs in by_person(items) %}<h2>{% if person %}<a href="/people/{{ person }}">{{ name }}</a>{% else %}{{ name }}{% endif %} <span class="dim">{{ theirs | length }}</span></h2>
+<ul class="records">{% for i in theirs %}<li>{{ line(i) }}</li>{% endfor %}</ul>{% endfor %}
+{% else %}
+{% for day, some in by_day(items) %}<h2>{{ day | day_name }}</h2>
+<ul class="records">{% for i in some %}<li>{{ line(i, false) }}</li>{% endfor %}</ul>{% endfor %}
+{% endif %}
+{% endmacro %}
+
+{% macro coverage(note, query, notes=()) %}
+<div class="coverage">
+{% for n in notes %}<p>{{ n }}</p>{% endfor %}
+{% for n in note.lines %}<p>{{ n }}</p>{% endfor %}
+{% for n in note.notes %}<p>{{ n }}</p>{% endfor %}
+{% if note.missing %}{{ button("/do/fetch", "Fetch what is missing", {"query": query}) }}{% endif %}
+</div>
+{% endmacro %}
+
+{% macro hits(found) %}
+<ol class="hits">
+{% for h in found.hits %}
+<li>
+<p class="title">{{ line(h.record) }}</p>
+{% for p in h.passages %}
+<div class="passage">
+<p class="where">{% if p.file %}<a href="{{ p.local_url or '/file/%d' % p.file.file_id }}">{{ p.file.name }}, {{ p.label }}</a>{% if p.url | safe_url %} <a class="dim" href="{{ p.url }}">original</a>{% endif %}{% elif p.source == "summary" %}Summary, written by a machine ({{ p.tool }}){% else %}{{ p.label }}{% endif %}{% if p.heading %} <span class="dim">{{ p.heading }}</span>{% endif %}</p>
+<p>{{ p.snippet | marked }}</p>
+</div>
+{% endfor %}
+</li>
+{% endfor %}
+</ol>
+{% endmacro %}
+
+{% macro undo_bar(undo, next) %}
+{% if undo %}<div class="notice">Done. {{ button("/do/people", "Undo", {"what": "undo", "undo": undo, "next": next}) }}</div>{% endif %}
+{% endmacro %}

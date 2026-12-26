@@ -1,0 +1,22 @@
+{% extends "base.html" %}{% import "_macros.html" as m with context %}
+{% block title %}{{ p.name }}{% endblock %}
+{% set self = "/people/" ~ p.person_id %}
+{% set why = {"alone": "", "name": "same name", "email": "same e-mail address", "manual": "you said so", "import": "imported"} %}
+{% block main %}
+<p class="up"><a href="/people">People</a></p>
+<h1>{{ p.name }}{% if p.is_me %} <span class="dim">(you)</span>{% endif %}</h1>
+{{ m.undo_bar(undo, self) }}
+<table><thead><tr><th>Site</th><th>Name there</th><th>Affiliation</th><th class="n">Records</th><th>Joined because</th><th></th></tr></thead><tbody>
+{% for a in p.accounts %}<tr><td>{{ a.label }}</td><td>{{ a.name }}</td><td>{{ a.affiliation or "" }}</td><td class="n">{{ a.records }}</td><td>{{ why.get(a.why, a.why) }}</td><td>{% if p.accounts | length > 1 %}{{ m.button("/do/people", "Separate", {"what": "separate", "account": a.account_id, "next": self}) }}{% endif %}</td></tr>{% endfor %}
+</tbody></table>
+<details{% if find %} open{% endif %}><summary>Add an account, rename</summary>
+<form class="bar"><label>Someone who is the same person <input type="search" name="find" value="{{ find }}"></label><button>Find</button></form>
+{% if find %}<ul class="records">{% for o in others %}<li><a href="/people/{{ o.person_id }}">{{ o.name }}</a> <span class="dim">{{ o.accounts | map(attribute="label") | join(", ") }}, {{ o.records | records }}</span>
+<form method="post" action="/do/people" class="inline">{{ m.hidden() }}<input type="hidden" name="what" value="same"><input type="hidden" name="next" value="{{ self }}"><input type="hidden" name="account" value="{{ p.accounts[0].account_id }}">{% for a in o.accounts %}<input type="hidden" name="account" value="{{ a.account_id }}">{% endfor %}<button>Same person</button></form></li>{% else %}<li>Nobody else by that name.</li>{% endfor %}</ul>{% endif %}
+<form method="post" action="/do/people" class="bar">{{ m.hidden() }}<input type="hidden" name="what" value="rename"><input type="hidden" name="person" value="{{ p.person_id }}"><input type="hidden" name="next" value="{{ self }}"><label>Show as <input name="name" value="{{ p.name }}"></label><button>Rename</button></form>
+{% if not p.is_me %}{{ m.button("/do/people", "This is me", {"what": "me", "person": p.person_id, "next": self}) }}{% endif %}
+</details>
+<h2>Records</h2>
+<p><a href="{{ ls_url('person:' ~ p.person_id) }}">List all {{ listing.total }}</a></p>
+<ul class="records">{% for i in listing.items %}<li>{{ m.line(i) }}</li>{% endfor %}</ul>
+{% endblock %}

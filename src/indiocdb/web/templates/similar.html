@@ -1,0 +1,5 @@
+{% extends "base.html" %}{% import "_macros.html" as m with context %}
+{% block title %}Similar to {{ r.title }}{% endblock %}
+{% block main %}<h1>Similar to <a href="{{ record_path(r.uri) }}">{{ r.title }}</a></h1>
+{% if not request.args.all %}<p class="dim">Leaves out the same event. <a href="{{ here(all=1) }}">Include it</a></p>{% endif %}
+{{ m.hits(found) }}{% endblock %}
