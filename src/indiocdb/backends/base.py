@@ -34,6 +34,8 @@ class Asked:
     warnings: list[str] = field(default_factory=list)
     requests: int = 0
     committed: bool = False
+    #: Records may be missing from ``found`` because the site hides them, not because they are gone.
+    unsure: bool = False
 
     def add(self, other: Asked) -> None:
         self.found += [n for n in other.found if n not in set(self.found)]
@@ -42,6 +44,7 @@ class Asked:
         self.warnings += [w for w in other.warnings if w not in self.warnings]
         self.requests += other.requests
         self.committed |= other.committed
+        self.unsure |= other.unsure
 
 
 class Backend(ABC):
@@ -53,6 +56,8 @@ class Backend(ABC):
         self.site = site
         self.top = site.dataset
         self.prefix = site.prefix
+        #: An access key given for this once: ``access_key``, or ``access_key_pass`` with a name in ``pass``.
+        self.access: dict[str, str] = {}
 
     @staticmethod
     @abstractmethod

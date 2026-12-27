@@ -146,6 +146,11 @@ stage_options = _together(
     click.option("--summarize", is_flag=True, help="Also summarize the files and events."),
     click.option("--drop", is_flag=True, help="With --text: free the downloaded content after; the text stays."),
     background_option)
+access_options = _together(
+    click.option("--access-key-pass", metavar="NAME",
+                 help="For Indico events opened with an access key: the entry of pass that has it. It is then "
+                      "remembered for the event's category."),
+    click.option("--access-key", metavar="KEY", help="The access key itself (kept in the clear; seen in `ps`)."))
 window_options = _together(
     click.option("--when", help="A window: today, this-month, 2026-10, -7d..+30d, …"),
     click.option("--since", help="The first day of the window."),
@@ -233,7 +238,8 @@ def taxa(site_name: str, name: str | None, remote: bool, category: int, depth: i
     """Browse a site's topics or categories, or find those with NAME."""
     service = _service()
     if remote:
-        service.fetch_taxa(site_name, category)
+        for warning in service.fetch_taxa_told(site_name, category)[1]:
+            _note(warning)
     found = service.taxa(site_name, depth=1 if name else depth, name=name)
     if as_json:
         _json([t.json() for t in found])
@@ -262,18 +268,21 @@ def taxa(site_name: str, name: str | None, remote: bool, category: int, depth: i
 @click.option("--versions", type=click.Choice(["latest", "all"]), default="latest", show_default=True)
 @click.option("--force", is_flag=True, help="Also what is here and fresh enough.")
 @click.option("--files", is_flag=True, help="Also download the files.")
+@access_options
 @stage_options
 @yes_option
 @click.option("--dry-run", is_flag=True, help="Show what would be fetched, and stop.")
 def fetch(site_name, selector, query, when, since, until, depth, versions, force, dry_run, yes, background,
-          **stages) -> None:
+          access_key_pass, access_key, **stages) -> None:
     """Fetch metadata: SITE and a SELECTOR such as topic:12, category:201, changed or a page's URL."""
-    service = _service()
+    service, access = _service(), _access(access_key_pass, access_key)
     options = {**stages, "force": force, "versions": versions if versions != "latest" else None,
                "depth": depth if depth != "full" else None}
     if query is not None:
         if site_name or when or since or until:
             raise UsageError("--query stands alone: say the site and the days in the query")
+        if access:
+            raise UsageError("give an access key with SITE and SELECTOR: it is of one site")
         plan = service.plan(query, 0 if force else None, depth)
         for n in plan.notes:
             _note(n)
@@ -293,7 +302,14 @@ def fetch(site_name, selector, query, when, since, until, depth, versions, force
         e = service.estimate(site_name, chosen, days, depth, force)
         click.echo(f"{e.site} {e.selector}: {e.found} found, {e.todo} to fetch, about {e.requests} requests")
         return
-    _run(service, "fetch", site_name, background=background, yes=yes, selector=str(chosen), **_window(days), **options)
+    _run(service, "fetch", site_name, background=background, yes=yes, selector=str(chosen), **_window(days), **options,
+         **access)
+
+
+def _access(entry: str | None, key: str | None) -> dict[str, str]:
+    if entry and key:
+        raise UsageError("give --access-key-pass or --access-key, not both")
+    return {k: v for k, v in (("access_key_pass", entry), ("access_key", key)) if v}
 
 
 def _window(days) -> dict:
@@ -304,13 +320,17 @@ def _window(days) -> dict:
 @main.command()
 @click.argument("site_name", metavar="[SITE]", required=False)
 @click.option("--view", help="What a view rests on, instead of what is tracked.")
+@access_options
 @yes_option
 @background_option
-def refresh(site_name: str | None, view: str | None, yes: bool, background: bool) -> None:
+def refresh(site_name: str | None, view: str | None, access_key_pass: str | None, access_key: str | None, yes: bool,
+            background: bool) -> None:
     """Ask again for what is tracked in the configuration."""
-    service = _service()
+    service, access = _service(), _access(access_key_pass, access_key)
+    if access and (view or not site_name):
+        raise UsageError("give an access key with SITE: it is of one site")
     options = {"background": background, "tell": _tell(), "agree": _agree(yes)}
-    done = service.refresh_view(view, **options) if view else service.refresh(site_name, **options)
+    done = service.refresh_view(view, **options) if view else service.refresh(site_name, **options, **access)
     _clear()
     for job_id, result in done:
         _note(result or f"job {job_id} queued")

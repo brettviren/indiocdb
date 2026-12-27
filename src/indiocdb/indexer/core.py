@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .. import IndiocdbError
 from ..backends import annex
@@ -28,6 +28,8 @@ class Stats:
     new: int = 0
     #: Accounts were added or changed: the matcher has work.
     accounts: bool = False
+    #: What the user should know.
+    warnings: list[str] = field(default_factory=list)
 
     def __bool__(self) -> bool:
         return bool(self.paths)
@@ -59,7 +61,7 @@ def context(site: SiteConfig, config: Config) -> Context:
 
 _RECORD = {"docdb": re.compile(r"^doc/\d+/document\.json$"), "indico": re.compile(r"^event/\d+/event\.json$")}
 _LISTING = re.compile(r"^category/\d+/category\.json$")
-_TREES = ("taxonomy.json", "events.json", "authors.json", "categories.json")
+_TREES = ("taxonomy.json", "events.json", "authors.json", "groups.json", "categories.json")
 
 
 def index(conn: sqlite3.Connection, site: SiteConfig, config: Config, full: bool = False,
@@ -129,7 +131,9 @@ class _Run:
     def _docdb(self, paths: set[str], full: bool) -> None:
         taxonomy, calendar = self._json("taxonomy.json"), self._json("events.json")
         records = {p for p in paths if p not in _TREES}
-        taxa: list[TaxonRow] = docdb.taxonomy(taxonomy) if taxonomy and "taxonomy.json" in paths else []
+        taxa: list[TaxonRow] = []
+        if paths & {"taxonomy.json", "groups.json"}:
+            taxa = docdb.taxonomy(taxonomy or {}, self._json("groups.json"))
         read = {}
         for p in sorted(records):
             if data := self._json(p):
@@ -140,12 +144,20 @@ class _Run:
         for p in self._below_changed() - records:
             if data := self._json(p):
                 read[p] = docdb.document(self.ctx, data, f"{self.site.prefix}/{p}")
-        if paths & {"taxonomy.json", "events.json"}:
-            rows = docdb.events(self.ctx, taxonomy, calendar)
+        if paths & {"taxonomy.json", "events.json", "groups.json", "authors.json"}:
+            names = docdb.Names.of(taxonomy, self._json("authors.json"))
+            rows = docdb.events(self.ctx, taxonomy, calendar, names)
+            if paths & {"events.json", "authors.json", "groups.json"}:  # documents change taxonomy.json often
+                self.stats.warnings += names.warnings()
             for row in rows:
                 self._record(row)
             now = {row.uri for row in rows}
             mark_offered(self.conn, sorted(now))
+            # a session that is now part of its event's record is not gone, only no longer one of its own
+            merged = {docdb.event_uri(self.ctx, s["id"], "session") for s in docdb.linked(calendar).values()} - now
+            self._delete([r["record_id"] for r in self.conn.execute(
+                "SELECT record_id, uri FROM record WHERE site_id = ? AND kind = 'event'", (self.site_id,))
+                if r["uri"] in merged])
             self._gone([r["record_id"] for r in self.conn.execute(
                 "SELECT record_id, uri FROM record WHERE site_id = ? AND kind = 'event' AND gone_at IS NULL",
                 (self.site_id,)) if r["uri"] not in now])

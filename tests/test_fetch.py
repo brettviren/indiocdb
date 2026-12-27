@@ -3,15 +3,18 @@
 
 """Fetching and indexing from the fake sites (milestone M1)."""
 
+import json
 from datetime import date
 
 import pytest
 
 from indiocdb import IndiocdbError, UsageError, db, people
 from indiocdb.backends import annex
+from indiocdb.backends.base import make
 from indiocdb.fetch import estimate, fetch, resolve
 from indiocdb.indexer import core
 from indiocdb.selector import Selector
+from indiocdb.service import Service
 from indiocdb.work import NeedsConfirmation, Work
 
 DECEMBER = (date(2026, 12, 1), date(2026, 12, 31))
@@ -158,6 +161,48 @@ def test_a_vanished_contribution_is_gone(work, indico):
     indico.events[10]["contributions"].append(talk)
     fetch(work, site, Selector("event", 10))
     assert one(work, "SELECT count(*) FROM record WHERE gone_at IS NOT NULL") == (0,)
+
+
+def test_an_event_the_site_says_nothing_of_is_not_fetched(work, indico):
+    """Indico answers with no results, not a refusal, for one that is not there or that you may not see."""
+    site = work.config.site("bnl")
+    with pytest.raises(IndiocdbError, match="no such event"):
+        fetch(work, site, Selector("event", 999))
+    assert one(work, "SELECT state FROM coverage WHERE selector = 'event:999'") == ("failed",)
+    fetch(work, site, Selector("event", 10))
+    indico.events.pop(10)  # it has a file here from before
+    with pytest.raises(IndiocdbError, match="no such event"):
+        fetch(work, site, Selector("event", 10))
+    assert one(work, "SELECT gone_at IS NOT NULL FROM record WHERE native_id = '10'") == (1,)
+
+
+def test_one_event_of_several_that_is_not_shown(work, indico):
+    backend = make(work.config.site("bnl"))
+    fetch(work, work.config.site("bnl"), Selector("event", 10))
+    kept = indico.events.pop(10)
+    asked = backend.fetch([10, 11, 999])
+    assert asked.gone == [10, 999] and set(asked.denied) == {10, 999}
+    indico.events[10] = kept
+    assert backend.fetch([10, 11]).denied == {}
+
+
+def test_names_of_event_groups(work, docdb):
+    site = work.config.site("dune")
+    name = "SELECT name FROM taxon WHERE kind = 'eventgroup' AND native_id = ?"
+    fetch(work, site, Selector("topic", 1))
+    assert one(work, name, "3") == ("Collaboration meeting",)  # guessed from its events
+    service = Service(work.config)
+    assert service.fetch_taxa_told("dune")[1] == []
+    assert one(work, name, "3") == ("Collaboration & board",) and one(work, name, "4") == ("Reviews",)
+    assert str(resolve(work.conn, site, "eventgroup:reviews")) == "eventgroup:4"
+    kept = json.loads((site.dataset / site.prefix / "groups.json").read_text())
+    assert kept["groups"] == {"1": {"id": 1, "name": "dune", "description": "dune group"},
+                              "2": {"id": 2, "name": "Public", "description": "Public group"}}
+    # a page that cannot be read is told, and takes nothing away; neither does another fetch
+    docdb.event_groups.clear()
+    assert any("ListAllMeetings" in w for w in service.fetch_taxa_told("dune")[1])
+    fetch(work, site, Selector("topic", 3))
+    assert one(work, name, "4") == ("Reviews",) and one(work, name, "3") == ("Collaboration & board",)
 
 
 def test_protection(work, indico):

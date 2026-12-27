@@ -140,6 +140,8 @@ def _index(work: Work, site: SiteConfig) -> core.Stats:
     stats = core.index(work.conn, site, work.config, progress=work.say)
     if stats.accounts:
         people.match(work.conn, work.config)
+    for w in stats.warnings:
+        work.warn(f"{site.name}: {w}")
     return stats
 
 
@@ -182,6 +184,8 @@ def fetch(work: Work, site: SiteConfig, selector: Selector, days: Range = (None,
         raise UsageError("only an Indico category has a listing without its records; leave out --depth list")
     if selector.kind == "changed" and days[0] is None:
         raise UsageError("'changed' needs a first day (--since DAY, or --when this-month)")
+    if work.access and site.backend != "indico":
+        raise UsageError(f"{site.name} is no Indico site: it has no access keys")
     annex.ensure(site.dataset, site.name)
     site_id = core.ensure_site(work.conn, site)
     with annex.lock(site.dataset, site.name):
@@ -223,6 +227,10 @@ def _docdb(work: Work, site: SiteConfig, site_id: int, selector: Selector, days:
             work.check()
         asked = backend.fetch(selector, *days, versions, _message(site, selector, days), work.say)
         out.uris = [f"docdb:{site.canonical}/doc/{n}" for n in asked.found if n not in asked.denied]
+    if selector.kind != "authors":  # new documents, or a new calendar, may tell of events
+        links = backend.link_sessions(work.say)
+        asked.requests += links.requests
+        asked.warnings += links.warnings
     stats = _index(work, site)
     core.mark_gone(work.conn, [f"docdb:{site.canonical}/doc/{n}" for n in asked.gone])
     core.mark_offered(work.conn, out.uris)
@@ -239,6 +247,7 @@ def _docdb(work: Work, site: SiteConfig, site_id: int, selector: Selector, days:
 def _indico(work: Work, site: SiteConfig, site_id: int, selector: Selector, days: Range, depth: str,
             force: bool) -> Fetched:
     backend, ctx = make(site), core.context(site, work.config)
+    backend.access = work.access
     out, total = Fetched(site.name, str(selector)), Asked()
     message = _message(site, selector, days)
     if selector.kind == "event":
@@ -248,7 +257,8 @@ def _indico(work: Work, site: SiteConfig, site_id: int, selector: Selector, days
         out.new += _index(work, site).new
         coverage.add(work.conn, site_id, str(selector), days, "list", "ok", len(total.found))
         core.mark_offered(work.conn, [indico.event_uri(ctx, n) for n in total.found])
-        core.mark_gone(work.conn, _vanished(work, site, site_id, ctx, selector.number, days, set(total.found)))
+        core.mark_gone(work.conn, _vanished(
+            work, site, site_id, ctx, selector.number, days, {*total.found, *total.denied}, total.unsure))
         todo = [] if depth == "list" else stale_events(
             work, site, site_id, total.found, _listing(site, ctx, selector.number), force)
         work.confirm(len(todo), f"{site.name} {selector}: {len(todo)} events of {len(total.found)}")
@@ -270,7 +280,7 @@ def _indico(work: Work, site: SiteConfig, site_id: int, selector: Selector, days
         coverage.add(work.conn, site_id, str(selector), days, "full", state, len(total.found), note)
     elif total.denied:
         raise IndiocdbError(f"{site.name} {selector}: {next(iter(total.denied.values()))}")
-    for w in total.warnings:
+    for w in [*total.warnings, *(why for n, why in total.denied.items() if n not in total.gone)][:20]:
         work.warn(f"{site.name}: {w}")
     out.uris = [indico.event_uri(ctx, n) for n in total.found if n not in total.denied]
     out.found, out.requests, out.refused = len(total.found), total.requests, len(total.gone)
@@ -279,10 +289,11 @@ def _indico(work: Work, site: SiteConfig, site_id: int, selector: Selector, days
 
 
 def _vanished(work: Work, site: SiteConfig, site_id: int, ctx, category: int, days: Range,
-              listed: set[int]) -> list[str]:
+              listed: set[int], unsure: bool = False) -> list[str]:
     """The events here that a fresh listing of their category and days should have named but did not.
 
-    The site judges days in a zone of its own, so events at the window's very ends are left alone.
+    The site judges days in a zone of its own, so events at the window's very ends are left alone.  So are
+    protected ones if the listing is ``unsure``: they may only want an access key.
     """
     first = (days[0] + timedelta(days=1)).isoformat() if days[0] else "0000"
     last = (days[1] if days[1] else date.today() + timedelta(days=366)) - timedelta(days=1)
@@ -290,7 +301,8 @@ def _vanished(work: Work, site: SiteConfig, site_id: int, ctx, category: int, da
         "SELECT DISTINCT r.uri, r.native_id FROM record r JOIN record_taxon rt USING (record_id) "
         "JOIN taxon_closure c ON c.descendant = rt.taxon_id JOIN taxon t ON t.taxon_id = c.ancestor "
         "WHERE r.site_id = ? AND r.kind = 'event' AND r.gone_at IS NULL AND t.kind = 'category' AND t.native_id = ? "
-        "AND r.first_day >= ? AND r.last_day <= ?", (site_id, str(category), first, last.isoformat()))
+        "AND r.first_day >= ? AND r.last_day <= ? " + ("AND r.protected IS NOT 1" if unsure else ""),
+        (site_id, str(category), first, last.isoformat()))
         if int(r["native_id"]) not in listed]
 
 

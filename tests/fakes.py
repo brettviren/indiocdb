@@ -12,6 +12,7 @@ import base64
 import hashlib
 import html
 import json
+import re
 import secrets
 import threading
 from contextlib import contextmanager
@@ -52,6 +53,11 @@ class DocDBSite:
         self.numbers: dict[str, int] = {}
         self.institutions: dict[str, str] = {}
         self.calendar: list[str] = []
+        #: The session that stands in the calendar for an event with only one.
+        self.only_session: dict[int, int] = {}
+        #: Series of events, and those who may see documents: DocDB calls both groups.
+        self.event_groups: dict[int, str] = {}
+        self.access_groups: dict[int, str] = {}
         self.captcha = False
         self.cloudflare = False
 
@@ -70,7 +76,8 @@ class DocDBSite:
         """An author's number, the same wherever the name appears."""
         return self.numbers.setdefault(name, 70 + len(self.numbers))
 
-    def meeting(self, number: int, title: str, start: str, end: str, session: bool = False, place: str = "") -> None:
+    def meeting(self, number: int, title: str, start: str, end: str, session: bool = False, place: str = "",
+                moderators: str = "", topics: str = "") -> None:
         """Put an event in the calendar; days as YYYYMMDD (the end included), times as YYYYMMDDTHHMMSS.
 
         Written as DocDB does: a zone within the value, and days as midnights.
@@ -80,6 +87,8 @@ class DocDBSite:
         self.calendar.append("\r\n".join([
             "BEGIN:VEVENT", f"UID:{'Session' if session else 'Event'}.{number}@127.0.0.1", f"SUMMARY:{title}",
             f"DTSTART:{start}", f"DTEND:{end}", *([f"LOCATION:{place}"] if place else []),
+            *(f"{k}:" + v.replace(";", "\\;").replace(",", "\\,") for k, v in
+              (("X-MODERATORS", moderators), ("X-TOPICS", topics)) if v),
             f"URL:{self.url('public')}/DisplayMeeting?{query}={number}", "END:VEVENT"]))
 
     # -- DocDB's XML
@@ -302,9 +311,24 @@ class DocDBHandler(BaseHTTPRequestHandler):
                 found.append((d, v))
             return self._send(200, s.xml(base, found, False), "text/xml")
         if script == "ListEventsBy" and q.get("format") == "ical":
-            text = "\r\n".join(["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//fake//DocDB//", *s.calendar,
+            entries = s.calendar
+            if number := q.get("eventid"):  # empty if there is none, or none for you
+                only = s.only_session.get(int(number))
+                want = f"Session.{only}@" if only else f"Event.{number}@"
+                entries = [e for e in entries if f"UID:{want}" in e]
+            text = "\r\n".join(["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//fake//DocDB//", *entries,
                                 "END:VCALENDAR", ""])
             return self._send(200, text.encode(), "text/calendar")
+        if script == "ListAllMeetings":  # as MeetingHTML.pm's EventsByGroup writes it
+            cells = "".join(f'<td><table><tr><td colspan="4"><strong><a href="{base}/ListBy?eventgroupid={n}">'
+                            f'{html.escape(g)}</a></strong></td></tr><tr><th><a href="{base}/ListAllMeetings?'
+                            f'eventgroupid={n}">...more information...</a></th></tr></table></td>'
+                            for n, g in s.event_groups.items())
+            return self._send(200, f"<html><body><table><tr>{cells}</tr></table></body></html>".encode())
+        if script == "ListGroups":
+            rows = "".join(f'<tr><td><a href="{base}/ListBy?groupid={n}" title="{g} group">{g}</a></td>'
+                           f"<td>{g} group</td></tr>" for n, g in s.access_groups.items())
+            return self._send(200, f"<html><body><table>{rows}</table></body></html>".encode())
         if script == "ListAuthors":
             links = "".join(f'<li><a href="{base}/ListBy?authorid={n}" title="{s.institutions.get(a, "")}">'
                             f"{html.escape(a.partition(' ')[2])}, {html.escape(a.partition(' ')[0])}</a></li>"
@@ -326,6 +350,8 @@ class DocDBHandler(BaseHTTPRequestHandler):
 TOKEN = "indp_secret-test-token"
 #: A token with the scope read:legacy_api only: good for the export API, refused by web pages.
 NARROW = "indp_narrow-test-token"
+#: What Indico puts in the forms of someone who is not signed in.
+CSRF = "00000000-0000-0000-0000-000000000000"
 
 
 class IndicoSite:
@@ -337,6 +363,9 @@ class IndicoSite:
         self.files: dict[str, bytes] = {}
         self.categories: dict[int, dict] = {}
         self.protected: set[int] = set()
+        #: The access keys of the events that need one, and by session (its cookie) those given in it.
+        self.keys: dict[int, str] = {}
+        self.sessions: dict[str, dict[int, str]] = {}
         #: The token no longer works: every request is answered with 401.
         self.revoked = False
         self.log: list[str] = []
@@ -427,6 +456,63 @@ class IndicoHandler(BaseHTTPRequestHandler):
             return True
         return False
 
+    def _session(self) -> str | None:
+        m = re.search(r"indico_session=(\w+)", self.headers.get("Cookie") or "")
+        return m[1] if m else None
+
+    def _locked(self, number: int, session: str | None = None) -> bool:
+        """Whether an event needs an access key that was not given in the session."""
+        given = self.site.sessions.get(session or self._session(), {})
+        return number in self.site.keys and given.get(number) != self.site.keys[number]
+
+    def _key_form(self, number: int, head=False):
+        self._send(200, f"""<html><form action="/event/{number}/key-access" method="post">
+            <input type="hidden" value="{CSRF}" name="csrf_token"><input type="password" name="access_key">
+            </form></html>""".encode(), "text/html; charset=utf-8", head)
+
+    def do_POST(self):
+        path = urlsplit(self.path).path
+        form = {k: v[0] for k, v in parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode()).items()}
+        self.site.log.append(f"POST {path}")
+        m = re.fullmatch(r"/event/(\d+)/key-access", path)
+        if not m:
+            return self._json({"message": "not found"}, 404)
+        if self.headers.get("Authorization"):  # neither token may write
+            return self._json({"message": "The request requires higher privileges than provided"}, 403)
+        if form.get("csrf_token") != CSRF:
+            return self._json({"message": "It looks like there was a problem with your current session"}, 400)
+        session = self._session() or f"s{len(self.site.sessions)}"
+        self.site.sessions.setdefault(session, {})[int(m[1])] = form.get("access_key", "")
+        body = json.dumps({"valid": not self._locked(int(m[1]), session)}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Set-Cookie", f"indico_session={session}; Path=/; HttpOnly")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _event_page(self, number: int, head: bool):
+        if number not in self.site.events:
+            return self._send(404, b"<html><title>Not Found</title></html>", "text/html", head)
+        if self._locked(number):
+            return self._key_form(number, head)
+        if number in self.site.protected and not self._authorized(web=True):
+            self.send_response(302)
+            self.send_header("Location", "/login/")
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
+        return self._send(200, b"<html>The event</html>", "text/html", head)
+
+    def _event_list(self, category: int, query: dict):
+        """The events on a category's page: also those the asker may not see."""
+        if not query.get("before") and not query.get("after"):
+            return self._json({"message": "before or after must be given"}, 400)
+        shown = [(n, e) for n, e in self.site.events.items() if e["categoryId"] == category
+                 and query.get("after", "0") <= e["startDate"]["date"][:7] < query.get("before", "9")]
+        return self._json({"success": True, "html": "".join(
+            f'<li><a class="icon-calendar" href="/event/{n}/event.ics"></a>'
+            f'<a href="{self.site.base}/event/{n}/">{e["title"]}</a></li>' for n, e in shown)})
+
     def do_HEAD(self):
         self.do_GET(head=True)
 
@@ -440,7 +526,7 @@ class IndicoHandler(BaseHTTPRequestHandler):
             number = int(path.split("/")[-1].removesuffix(".json"))
             if number in self.site.protected and not self._authorized():
                 return self._json({"message": "Access denied"}, 403)
-            found = [self.site.events[number]] if number in self.site.events else []
+            found = [self.site.events[number]] if number in self.site.events and not self._locked(number) else []
             return self._json({"count": len(found), "results": found})
         if path.startswith("/export/categ/"):
             number = int(path.split("/")[-1].removesuffix(".json"))
@@ -449,7 +535,8 @@ class IndicoHandler(BaseHTTPRequestHandler):
             listed = [{k: v for k, v in e.items() if k not in ("contributions", "sessions")}
                       for e in self.site.events.values()
                       if e["categoryId"] in self.site.categories.get(number, {}).get("below", {number})
-                      and first <= e["startDate"]["date"] <= last and int(e["id"]) not in self.site.protected]
+                      and first <= e["startDate"]["date"] <= last and int(e["id"]) not in self.site.protected
+                      and not self._locked(int(e["id"]))]
             page = listed[offset:offset + limit]
             info = {"eventCategories": [
                 {"categoryId": n, "path": [{"id": s["id"], "name": s["title"]}
@@ -466,12 +553,18 @@ class IndicoHandler(BaseHTTPRequestHandler):
             return self._json({"category": c["info"], "subcategories": [
                 {"id": n, "title": k["info"]["title"]} for n, k in self.site.categories.items()
                 if k["parent"] == number], "success": True})
+        if m := re.fullmatch(r"/category/(\d+)/event-list", path):
+            return None if self._scope_refused() else self._event_list(int(m[1]), query)
+        if m := re.fullmatch(r"/event/(\d+)/", path):
+            return self._event_page(int(m[1]), head)
         if path == "/api/user/":
             return self._json({"full_name": "Jane Doe", "email": "jane@example.org"} if self._authorized() else None)
         if path in self.site.files:
             if self._scope_refused(head):
                 return
             number = int(path.split("/")[2])
+            if self._locked(number):
+                return self._key_form(number, head)
             if number in self.site.protected and not self._authorized(web=True):
                 return self._send(403, b"<html><title>Forbidden</title></html>", "text/html", head)
             return self._send(200, self.site.files[path], "application/octet-stream", head)

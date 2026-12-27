@@ -39,10 +39,11 @@ class Embedder:
 
     SAME = {"grounding": "earth", "earthing": "earth", "amplifier": "electronics", "preamp": "electronics"}
 
-    def __init__(self, settings: dict) -> None:
-        self.settings, self.identity = settings, settings.get("identity") or settings["model"]
-        self.document_prefix, self.query_prefix = settings.get("document_prefix", ""), settings.get("query_prefix", "")
-        self.trusted, self.local, self.batch = settings.get("trusted") is True, True, 4
+    def __init__(self, services) -> None:
+        first = services[0]
+        self.identity, self.trusted, self.local = first.identity, first.trusted, True
+        self.document_prefix, self.query_prefix = first.document_prefix, first.query_prefix
+        self.batch, self.parallel = 4, 2
         self.sent: list[str] = []
 
     def __call__(self, texts):

@@ -141,7 +141,7 @@ def read(work: Work, file_ids: list[int], redo: bool = False) -> Moved:
                 work.conn.execute("UPDATE file SET media_type = ? WHERE file_id = ?", (kind, row["file_id"]))
             store.put(work.conn, row["record_id"], "extracted", got.units, tool=got.tool, input_hash=row["md5"],
                       file_id=row["file_id"], fidelity=got.fidelity,
-                      size=int(work.config.embed.get("chunk_chars", 1500)))
+                      size=work.config.chunk_chars)
         if got.units:
             out.done.append(row["file_id"])
         else:

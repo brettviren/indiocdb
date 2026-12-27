@@ -10,6 +10,9 @@ that an event is gone (section 4.4).  The file written is the same.  Beside it g
 ``HOST/categories.json``
     The categories seen and the parent of each: ``category.json`` names the category of every event
     listed below it, but not the way there.
+
+An event that is opened with an access key is opened by the remote (``annex_indico.access``), which also
+remembers the key for the event's category, in the dataset's ``.git/config``.
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ ERRORS = (IndicoError, ingest.IngestError, settings.SettingsError, repo.RepoErro
 
 #: HTTP statuses that mean a record is not offered (any more), rather than a passing failure.  401 is not
 #: one: a token that expired would make everything look gone.
-_GONE = re.compile(r": (403|404|410) ")
+_GONE = re.compile(r": (403|404|410) |: the site shows you no such event")
 
 
 class Indico(Backend):
@@ -47,7 +50,8 @@ class Indico(Backend):
                 raise IndiocdbError(str(exc)) from None
 
     def _client(self, **options):
-        return settings.site(self.site.url, cwd=self.top if self.top.exists() else None).client(**options)
+        cwd = self.top if self.top.exists() else None
+        return settings.site(self.site.url, cwd=cwd, **self.access).client(**options)
 
     def check(self) -> list[str]:
         try:
@@ -56,12 +60,14 @@ class Indico(Backend):
             user = client.who() if client.authenticated else None
         except ERRORS as exc:
             raise IndiocdbError(f"{exc} (see: git indico check {self.site.url})") from None
+        keys = [f"access key for {'any event' if k.category is None else f'category:{k.category}'}: from {k.source}"
+                for k in client.keys.known]
         if not client.authenticated:
-            return ["answers; no token, so only what is public"]
+            return ["answers; no token, so only what is public", *keys]
         if not user:
-            return ["answers, but the token identifies no one (expired? wrong site?)"]
+            return ["answers, but the token identifies no one (expired? wrong site?)", *keys]
         name = user.get("full_name") or " ".join(filter(None, (user.get("first_name"), user.get("last_name"))))
-        return [f"answers; signed in as {name or 'someone without a name'}"]
+        return [f"answers; signed in as {name or 'someone without a name'}", *keys]
 
     def who(self) -> dict | None:
         """The user as the site knows them (section 9.3), or None without a token."""
@@ -112,6 +118,12 @@ class Indico(Backend):
                 info = None
                 out.warnings.append(f"category {category}: {exc}; described from its events instead")
             listed = {int(e["id"]): e for e in client.events(category, since, until, "events", paths=paths)}
+            told = len(out.warnings)
+            hidden = ingest.unlisted(client, category, since, until, listed, paths, out.warnings.append)
+            out.unsure = len(out.warnings) > told
+            listed.update(hidden)
+            out.warnings += ingest.remember(self.top, self.site.url, client, list(hidden.values()))
+            out.denied = {int(n): why for n, why in client.denied.items()}
         except ERRORS as exc:
             raise IndiocdbError(str(exc)) from None
         if info is None:
@@ -171,15 +183,19 @@ class Indico(Backend):
         """Bring events, with their timetables, into the dataset; files are registered, not downloaded."""
         urls = [self.url(Selector("event", n)) for n in events]
         try:
-            reports = ingest.ingest(self.top, urls, ingest.Options(), progress)
+            reports = ingest.ingest(self.top, urls, ingest.Options(**self.access), progress)
         except ERRORS as exc:
             raise IndiocdbError(str(exc)) from None
         out = Asked(found=list(events))
+        locked: set[int] = set()
         for r in reports:
             out.denied.update({int(k): v for k, v in r.denied.items()})
+            locked |= {int(n) for n in r.locked}
             out.requests += r.requests
-            out.warnings += r.warnings
-        out.gone = [n for n, why in out.denied.items() if _GONE.search(why) and "gateway" not in why]
+            out.warnings += [w for w in r.warnings if w not in r.denied.values()]
+        # one for which the right key is missing is still offered
+        out.gone = [n for n, why in out.denied.items() if n not in locked and _GONE.search(why)
+                    and "gateway" not in why]
         out.committed = annex.commit(self.top, message or f"{len(events)} events")
         return out
 

@@ -5,11 +5,13 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
+from dataclasses import dataclass, field, replace
 from datetime import date
 from urllib.parse import quote
 
 from ..text.units import plain
-from .rows import Context, FileRow, PersonRow, RecordRow, TaxonRow, day, display_name, local_time
+from .rows import Context, FileRow, PersonRow, RecordRow, TaxonRow, day, display_name, local_time, name_key
 
 
 def document_uri(ctx: Context, docid) -> str:
@@ -102,18 +104,20 @@ def _topics(topics) -> list[TaxonRow]:
                      str(t["parentid"]) if t.get("parentid") is not None else None) for t in topics]
 
 
-def taxonomy(data: dict) -> list[TaxonRow]:
-    """The taxa of ``taxonomy.json``."""
+def taxonomy(data: dict, groups: dict | None = None) -> list[TaxonRow]:
+    """The taxa of ``taxonomy.json``, and the event groups ``groups.json`` names."""
     out = _topics((data.get("topics") or {}).values())
     out += [TaxonRow("doctype", str(d["id"]), d.get("name") or f"type {d['id']}")
             for d in (data.get("doctypes") or {}).values()]
-    groups: dict[str, list[str]] = {}
+    named = (groups or {}).get("eventgroups") or {}
+    seen: dict[str, list[str]] = {}
     for e in (data.get("events") or {}).values():
         if e.get("eventgroupid") is not None:
-            groups.setdefault(str(e["eventgroupid"]), []).append(e.get("name") or "")
+            seen.setdefault(str(e["eventgroupid"]), []).append(e.get("name") or "")
+    out += [TaxonRow("eventgroup", g, plain(n.get("name"))) for g, n in sorted(named.items())]
     # DocDB's XML gives a group's number only; when all its events have one name, that is likely the group's
     out += [TaxonRow("eventgroup", g, names[0] if len(set(names)) == 1 and names[0] else f"event group {g}")
-            for g, names in sorted(groups.items())]
+            for g, names in sorted(seen.items()) if g not in named]
     return out
 
 
@@ -121,13 +125,86 @@ def _title(e: dict) -> str:
     return plain(e.get("fullname") or e.get("name") or e.get("title")) or f"Event {e['id']}"
 
 
-def events(ctx: Context, taxonomy_data: dict | None, calendar: dict | None) -> list[RecordRow]:
+@dataclass
+class Names:
+    """Whose the names in the calendar are.
+
+    It gives a moderator by full name, and a topic by the names from the top down, ``Detector:TPC``; several of
+    them are set apart by commas, which can also be within a name.  A name that is not just one author's or
+    topic's is of no use, and goes to ``lost``.
+    """
+
+    authors: dict[str, set[PersonRow]] = field(default_factory=lambda: defaultdict(set))
+    topics: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    lost: dict[str, set[str]] = field(default_factory=lambda: {"moderators": set(), "topics": set()})
+
+    @classmethod
+    def of(cls, taxonomy_data: dict | None, authors_data: dict | None) -> Names:
+        out = cls()
+        for a in authors(authors_data or {}):
+            out.authors[name_key(a.name)].add(a)
+        topics = {str(k): t for k, t in ((taxonomy_data or {}).get("topics") or {}).items()}
+        for number in topics:
+            path, at = [], number
+            while at in topics and len(path) < 20:
+                path.insert(0, plain(topics[at].get("name")))
+                at = str(topics[at].get("parentid"))
+            out.topics[_folded(":".join(path))].add(number)
+        return out
+
+    def _split(self, what: str, text: str | None, known: dict[str, set], fold) -> list:
+        parts, out = [p.strip() for p in plain(text).split(",") if p.strip()], []
+        while parts:
+            for n in range(len(parts), 0, -1):  # the longest name first
+                name = fold(", ".join(parts[:n]))
+                if found := known.get(name) if name else None:
+                    break
+            if found and len(found) == 1:
+                out += found
+            else:
+                self.lost[what].add(", ".join(parts[:n]))
+            parts = parts[n:]
+        return list(dict.fromkeys(out))
+
+    def give(self, row: RecordRow, listed: dict) -> None:
+        """Give an event its moderators and topics."""
+        people = self._split("moderators", listed.get("moderators"), self.authors, _whole)
+        row.people = [replace(p, role="moderator") for p in people]
+        row.taxa += [("topic", n) for n in self._split("topics", listed.get("topics"), self.topics, _folded)]
+
+    def warnings(self) -> list[str]:
+        out = []
+        for what, whose, known in (("moderators", "authors", self.authors), ("topics", "topics", self.topics)):
+            if lost := sorted(self.lost[what]):
+                some = "; ".join(lost[:3]) + ("; …" if len(lost) > 3 else "")
+                out.append(f"{len(lost)} of the calendar's {what} are not just one of the site's {whose}, and are left "
+                           f"out: {some}" + ("" if known else f" (the site's {whose} are not here: fetch them first)"))
+        return out
+
+
+def _folded(name: str) -> str:
+    return " ".join(name.casefold().split())
+
+
+def _whole(name: str) -> str:
+    """A full name as compared; the calendar never writes "Doe, Jane", so a comma means more than one."""
+    return "" if "," in name else name_key(name)
+
+
+def events(ctx: Context, taxonomy_data: dict | None, calendar: dict | None,
+           names: Names | None = None) -> list[RecordRow]:
     """The site's events: those documents name (days only), and those of its calendar, which wins for times.
 
-    Sessions the calendar reports without their event stay records of their own.
+    An event with one session is in the calendar as that session.  Where it is known which (``session_of``),
+    the two are one record: the event's, which documents refer to, with what the calendar says of the
+    session.  Other sessions are records of their own.  ``names`` tells whose the names of moderators and
+    topics are, and is told which are no one's.
     """
+    names = names or Names.of(taxonomy_data, None)
     seen = (taxonomy_data or {}).get("events") or {}
     known = {str(e["id"]): e for e in (calendar or {}).get("events") or () if e["kind"] == "event"}
+    only = {number: s for number, s in linked(calendar).items() if number in seen}
+    known |= only
     out = []
     for number in sorted(set(seen) | set(known), key=int):
         named, listed = seen.get(number), known.get(number)
@@ -135,8 +212,9 @@ def events(ctx: Context, taxonomy_data: dict | None, calendar: dict | None) -> l
         row = RecordRow(
             uri=event_uri(ctx, number), kind="event", native_id=number, source_path=f"{ctx.prefix}/{source}",
             title=_title(named) if named else _title(listed),
-            url=(listed or {}).get("url") or f"{ctx.base_url}/DisplayMeeting?conferenceid={number}",
-            location=(listed or {}).get("location") or (named or {}).get("location"),
+            url=((listed or {}).get("url") if number not in only else None)
+            or f"{ctx.base_url}/DisplayMeeting?conferenceid={number}",
+            location=plain((listed or {}).get("location") or (named or {}).get("location")) or None,
             abstract=plain((named or {}).get("description") or (listed or {}).get("description")))
         if listed and (listed["start"] or not named):
             _times(ctx, row, listed)
@@ -145,17 +223,27 @@ def events(ctx: Context, taxonomy_data: dict | None, calendar: dict | None) -> l
             row.last_day = _day(named.get("end")) or row.first_day
         if named and named.get("eventgroupid") is not None:
             row.taxa.append(("eventgroup", str(named["eventgroupid"])))
+        names.give(row, listed or {})
         out.append(row)
+    merged = {s["id"] for s in only.values()}
     for s in (calendar or {}).get("events") or ():
-        if s["kind"] != "session":
+        if s["kind"] != "session" or s["id"] in merged:
             continue
         row = RecordRow(uri=event_uri(ctx, s["id"], "session"), kind="event", native_id=f"session {s['id']}",
                         source_path=f"{ctx.prefix}/events.json", title=_title(s),
                         url=s.get("url") or f"{ctx.base_url}/DisplayMeeting?sessionid={s['id']}",
-                        location=s.get("location"), abstract=plain(s.get("description")))
+                        location=plain(s.get("location")) or None, abstract=plain(s.get("description")))
         _times(ctx, row, s)
+        names.give(row, s)
         out.append(row)
     return out
+
+
+def linked(calendar: dict | None) -> dict[str, dict]:
+    """The only session of an event, by the event's number, where that is known."""
+    listed = {(e["kind"], e["id"]): e for e in (calendar or {}).get("events") or ()}
+    return {n: listed["session", s] for n, s in ((calendar or {}).get("session_of") or {}).items()
+            if ("session", s) in listed and ("event", int(n)) not in listed}
 
 
 def _day(text: str | None) -> str | None:

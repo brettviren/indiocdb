@@ -17,11 +17,19 @@ uv tool install '.[web,tui,pptx]'
 | `web`, `tui` | The web and terminal interfaces |
 | `pptx` | Text of PowerPoint files |
 | `pdf` | PyMuPDF (AGPL-3.0) instead of `pdftotext` for PDF files |
-| `llm` | Summaries, through [llm](https://llm.datasette.io) |
+| `llm` | Summaries by models of [llm](https://llm.datasette.io), when `[[summarize]]` has no `url` |
 
 `pdftotext`, `pandoc`, `tesseract` and LibreOffice are used if they are installed. `indiocdb doctor` tells what is missing.
 
 Signing in is left to [git-annex-remote-docdb](https://github.com/brettviren/git-annex-remote-docdb) and [git-annex-remote-indico](https://github.com/brettviren/git-annex-remote-indico): set up a user name and password command, or an API token, as they describe. indiocdb never stores them.
+
+Some Indico events are opened with an access key that a group shares. Give it once, best as the name of its entry in `pass`:
+
+```
+indiocdb fetch fnal-indico event:12345 --access-key-pass my/access-key
+```
+
+If it opens the event, it is remembered for the event's category, and used for all events there from then on. `indiocdb site check` shows which categories have one.
 
 ## Start
 
@@ -33,6 +41,7 @@ indiocdb site check
 indiocdb taxa bnl-indico --remote                             # find a category
 indiocdb fetch bnl-indico category:201 --when this-month      # what is in it
 indiocdb fetch dune-docdb author:"Jane Doe" --text            # with the text of the files
+indiocdb fetch dune-docdb authors                             # whose names the calendar has
 indiocdb fetch dune-docdb calendar                            # the site's own events
 
 indiocdb ls 'kind:event when:today'
@@ -90,15 +99,18 @@ text = true
 [scopes]
 dune = "site:dune-docdb or under:fnal-indico/category/443"
 
-[embed]                           # search by meaning: any OpenAI-compatible service
-url = "http://localhost:11434"
-model = "nomic-embed-text"
-document_prefix = "search_document: "
-query_prefix = "search_query: "
+[[embed]]                         # search by meaning: any OpenAI-compatible service
+identity = "nomic"                # which model it is, whatever the service calls it
+url = "http://localhost:8080"
+model = "nomic-embed-text-v1.5"
+dimensions = 768
 trusted = true
 
-[llm]                             # `indiocdb summarize`
+[[summarize]]                     # `indiocdb summarize`
+url = "http://localhost:8081"     # leave it out to use a model of `llm`
 model = "…"
+api_key_passname = "some/key"     # an entry of pass(1)
+context_tokens = 24000
 trusted = false
 
 [limits]
@@ -106,6 +118,10 @@ confirm_requests = 500
 file_size = "200M"
 summary_tokens = 200000
 ```
+
+**For one computer only**, put settings in `<host>.toml` beside `config.toml`, such as `haiku.toml`. They are read after the common ones. The services of a task are taken from one file as a whole. The `[[embed]]` of orgface's host files can be copied as they are; add `trusted = true` where that is right.
+
+If a task has several services, they are tried in order. One is used in place of the first only if it has the same `identity`, and is trusted if the first is.
 
 **`trusted`** decides whether text that is protected at its site may be sent to a service. It is false unless you say otherwise, and what a site doesn't say counts as protected. That you may read a document does not mean that you may send it to someone else's computer.
 

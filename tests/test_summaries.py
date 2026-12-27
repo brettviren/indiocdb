@@ -9,7 +9,7 @@ import pytest
 from helpers import fill
 
 from indiocdb import IndiocdbError, files, search
-from indiocdb.config import Limits
+from indiocdb.config import Limits, services
 from indiocdb.fetch import fetch
 from indiocdb.records import select
 from indiocdb.selector import Selector
@@ -44,8 +44,8 @@ def ready(work, docdb):
 
 def using(work, trusted, **settings):
     limits = settings.pop("limits", work.config.limits)
-    return Work(work.conn, dataclasses.replace(work.config, limits=limits,
-                                               llm={"model": "fake", "trusted": trusted, **settings}))
+    return Work(work.conn, dataclasses.replace(work.config, limits=limits, summarize=services(
+        "summarize", {"model": "fake", "trusted": trusted, **settings})))
 
 
 def test_protected_text_is_never_sent_to_an_untrusted_model(ready):
@@ -56,9 +56,8 @@ def test_protected_text_is_never_sent_to_an_untrusted_model(ready):
 
 
 def test_trust_must_be_said_plainly(ready):
-    model = Model()
-    summarize(using(ready, "false"), ready.ids, ask=model)  # a string is not true
-    assert "SECRET" not in " ".join(model.asked)
+    with pytest.raises(IndiocdbError, match="trusted"):
+        using(ready, "false")  # a string is not true, nor false
 
 
 def test_summaries_are_found_and_labeled(ready):

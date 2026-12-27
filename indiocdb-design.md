@@ -148,9 +148,10 @@ A version holds `title`, `modified`, `doctype`, `viewgroups`, `modifygroups`, `s
 
 **Gaps:**
 
-1. **DocDB's own calendar is not fetched.** Only events that some document names appear, with dates but no times. "All events today" therefore needs a new call (section 15, U1). DocDB offers `ListEventsBy?allevents=1&format=ical`: note `format`, not `outformat`. The site must have Perl's `Data::ICal` **[probe]**. An event with exactly one session and no breaks is reported as the *session* (`UID:Session.N@…`, `URL:…?sessionid=N`), without its event ID. Times are taken to be local to the site **[probe]**.
+1. **DocDB's own calendar is not fetched.** Only events that some document names appear, with dates but no times. "All events today" therefore needs a new call (section 15, U1). DocDB offers `ListEventsBy?allevents=1&format=ical`: note `format`, not `outformat`. The site must have Perl's `Data::ICal` **[probe]**. An event with exactly one session and no breaks is reported as the *session* (`UID:Session.N@…`, `URL:…?sessionid=N`), without its event ID. Asked for by the event's number, `ListEventsBy?eventid=N&format=ical`, the site answers with that session, which gives the link. Times are taken to be local to the site **[probe]**.
 2. **There is no author list.** `ListBy?authorid=N` needs an ID. `ListAuthors` is an HTML page of `ListBy?authorid=N` links, with the institution in each link's `title` (U2). Until then, names resolve only to authors already seen.
 3. **No e-mail address or login name appears** in the XML, for authors or submitters.
+4. **Event groups have only numbers** in the XML. `ListAllMeetings` prints every event group, its name being the text of a link `ListBy?eventgroupid=N` (U6). `ListGroups` is about something else in spite of its name: the groups of people who may see or change documents (`ListBy?groupid=N`), which are the `viewgroup` and `modifygroup` of the XML.
 
 ### 3.2 Indico, through `annex_indico`
 
@@ -192,10 +193,17 @@ The interface must state the Indico meaning of "new", not hide it.
 
 ### 3.4 Credentials
 
-indiocdb never handles site credentials. The remotes read them from git config, typically through `pass`:
+indiocdb stores no site credentials. The remotes read them from git config, typically through `pass`:
 
 - DocDB: `docdb.<url>.username`, `.passwordcommand`, `.passwordid`, `.auth`, `.cookiefile`, `.useragent`. Check with `git docdb check URL`.
 - Indico: `indico.<url>.tokencommand`, `.tokenid`, `.useragent`. The token needs the scopes `read:legacy_api` and `read:everything`. Check with `git indico check URL`.
+
+**Access keys.** Some Indico events are opened with a key that a group shares. The export API answers for such an event as if there were none, while the event's own page shows a form for the key. So the remote looks at the page of any event it gets nothing for. If there is a form, it tries the keys it has, in this order: the one given for this once, that of the event's category, one for the whole site, those of other categories.
+
+- A key is given to `fetch` or `refresh SITE` with `--access-key-pass NAME` (an entry of `pass`) or `--access-key KEY`. The latter is never kept with a job, so it cannot go with `--background`.
+- A key that opened an event is remembered for the event's category, in the dataset's own `.git/config`: `indico.<site>/category/N.accesskeyid` (the `pass` entry) or `.accesskey` (the key, in the clear). From then on it is used for that category without being given, also when files are downloaded. It can be written there, or in `~/.gitconfig`, by hand. `indiocdb site check` lists what is known.
+- A category's listing leaves such events out. Where a key may do, the numbers of its events are taken from the category's web page (`category/N/event-list`), which has them all, and those missing from the listing are asked for one by one. That page needs the token's scope `read:everything`. If it cannot be read, the listing says so, and protected events that it lacks are not taken for gone.
+- Indico keeps answers of its export API without regard to the session in which a key was given. Requests for opened events therefore carry a random parameter, or the site might answer from before the key, or hand the event to anyone who asks next.
 
 `indiocdb site check` runs the same checks and repeats the remotes' advice. When a site wants a captcha or a second factor, the remote says so, and the job fails with that message.
 
@@ -245,11 +253,16 @@ indiocdb get 'under:bnl-indico/category/201 when:today type:pdf'  # files of rec
 ### 4.3 What a metadata fetch does
 
 1. Resolve the selector to a URL. Take the site's lock, so one job writes a dataset at a time.
-2. **Indico category:** ingest with `events=False`, one commit. Index the listing as records of depth `list`. Then choose which events need fetching (section 4.4) and ingest their URLs in batches of 50, one commit per batch, so an interrupted job keeps its progress.
+2. **Indico category:** ingest with `events=False`, one commit. Index the listing as records of depth `list`. Where an access key was given, or is known for the category or one below it, also look for the events the listing leaves out for want of a key (section 3.4). Then choose which events need fetching (section 4.4) and ingest their URLs in batches of 50, one commit per batch, so an interrupted job keeps its progress.
 3. **DocDB:** ingest the URL with `since`/`until`. The remote already skips unchanged documents.
 4. Commit with `repo.commit(top, message)`, where the message names the selector and window.
 5. Index the changes (section 5.2) after each commit.
-6. Write a `coverage` row: `ok`, `partial` (some records refused or failed; the report's `denied` and `warnings` go in `error`) or `failed`.
+6. Write a `coverage` row, with what was refused or went wrong in `error`:
+   - `ok`: the site gave all it is willing to give. **A refused record does not change this.** It is counted in a note (`3 refused: 12, 40, 41`) that listings show.
+   - `partial`: some records failed in passing, such as by a timeout, or need another access key, and are worth asking for again.
+   - `failed`: the selector itself could not be asked for.
+
+A refusal is a site's answer, not a gap in ours. If it made a row `partial`, the selector would never count as covered, and views with an age limit would ask for the same forbidden records at each refresh. To ask again after your access has changed, fetch the selector again. Indico does not always refuse in words: for an event that you may not see, or that does not exist, it answers with no results. That counts as refused too. It answers the same for an event that needs an access key; that is told apart by the event's page (section 3.4) and counts as failed, since the right key will open it.
 
 Before a job expected to exceed `limits.confirm_requests` (default 500), the CLI asks and the web UI and TUI show a confirmation. The estimate comes from the listing for Indico. For DocDB it is unknown until the search answers, so the job runs the search first through the client's `search()` and counts.
 
@@ -354,6 +367,7 @@ erDiagram
 - **HTML fields.** Indico descriptions and minutes are HTML; convert them to text for indexing. DocDB text may contain HTML too.
 - **Protection.** `record.protected` is `hasAnyProtection` for an Indico event, and `is_protected` applies to an attachment. For DocDB it is 0 if a view group is named `public` (any case), 1 if there are other groups, and `NULL` if none are listed. **`NULL` is treated as protected** everywhere.
 - **Relations.** `for_event` comes from a DocDB version's `events`, `cites` from `xrefto` within the same project, and `same_file` from equal MD5 across records. `same_file` is how one talk in both systems is recognized. DocDB gives no checksum, so it needs the DocDB file to be here.
+- **Moderators and topics of DocDB's calendar** are names in a row, set apart by commas: `X-MODERATORS` has full names, `X-TOPICS` topics with those above them (`Far Detector:TPC`). They are kept as they are in `events.json`. The indexer looks up moderators in `authors.json` and topics in `taxonomy.json`, the longest name first, since a topic's name can have a comma in it. A name that is not just one author's or topic's is left out and counted in a warning: a guess would put a meeting under the wrong person. So `person:` and `under:` find calendar entries once `fetch SITE authors` and `taxa SITE --remote` were run.
 - **Older DocDB versions** are listed from `history` on the document's page. Only the latest version's text is indexed.
 
 ### 5.4 Days and times
@@ -393,7 +407,7 @@ PyMuPDF is AGPL-3.0, so make it an optional extra and `pdftotext` the default.
 
 ### 6.2 Chunks
 
-A unit becomes one chunk if it fits in `embed.chunk_chars` (default 1500), else several, split at paragraphs and then at sentences. Each chunk row repeats the record's title and people, so a query can combine words from both ("saturation doe") and ranking can weight them.
+A unit becomes one chunk if it fits in `index.chunk_chars` (default 1500), else several, split at paragraphs and then at sentences. Each chunk row repeats the record's title and people, so a query can combine words from both ("saturation doe") and ranking can weight them.
 
 ### 6.3 Embedding levels
 
@@ -407,7 +421,8 @@ Vectors are kept at three levels, all in one index per model:
 
 A mean over a long document is a blurred representation. It serves "documents like this one" better than precise questions. The summary, embedded as a text of its own, is the sharper whole-document vector when it exists. Search both, and report which level matched.
 
-- The service is any OpenAI-compatible `/v1/embeddings` endpoint, as in WCKB's `embed.py`, including its `document_prefix` and `query_prefix` for models that need them.
+- The service is any OpenAI-compatible `/v1/embeddings` endpoint, as in WCKB's `embed.py`, including its `document_prefix` and `query_prefix` for models that need them. They default to what nomic-embed-text wants if the model is that one.
+- Several services may be given for one model. The first that works is used (section 11).
 - `vec_key` is the SHA-256 of exactly the text sent, or `pool:` plus the SHA-256 of the member keys and weights. Unchanged text is never embedded twice.
 - Each model has its own `vec0` table. A change of model keeps the old vectors.
 - For a filtered search, restrict the KNN query with `rowid IN (SELECT …)`. This was tested with sqlite-vec 0.1.9 and returns the nearest *among the filtered rows*, unlike filtering afterwards. sqlite-vec limits `k` to 4096.
@@ -417,9 +432,9 @@ A mean over a long document is a blurred representation. It serves "documents li
 
 - **What:** one summary per file with enough text, and one per event over its contributions' titles, minutes and file summaries.
 - **When:** on request (`indiocdb summarize QUERY`), or for selectors and views that ask for it. Never as a side effect of browsing.
-- **How:** simonw's `llm` package, as WCKB uses, which reaches local and hosted models. If the text exceeds the model's budget, summarize groups of units and then combine.
+- **How:** an OpenAI-compatible `/v1/chat/completions` service, described as those for embedding are (section 11). Without a `url`, simonw's `llm` package is used, as in WCKB, for models of other kinds. If the text exceeds the model's budget, summarize groups of units and then combine.
 - **Prompt:** ask for two to four sentences on what was done and found, then key quantities, detectors and named people *as stated in the text*, and "not stated" rather than a guess. Version the prompt.
-- **Storage:** the `summary` table, keyed by input hash, model and prompt version. The current one is copied into `text` with source `summary`, so it is indexed like any other text.
+- **Storage:** the `summary` table, keyed by input hash, the model's `identity` and prompt version. The current one is copied into `text` with source `summary`, so it is indexed like any other text.
 - **Display:** always labeled as machine-written, with the model name. A search hit in a summary says so and links to the document.
 - **Limits:** most of a physics talk is in its plots, which text extraction misses. The summary must not claim to describe figures. Sending page images to a vision model is a later option.
 - **Budget:** `limits.summary_tokens` per job. A dry run prints the count and token estimate.
@@ -740,17 +755,25 @@ url = "https://indico.fnal.gov"
 [scopes]
 dune = "site:dune-docdb or under:fnal-indico/category/443"
 
-[embed]
-url = "http://localhost:11434"
-model = "nomic-embed-text"
-document_prefix = "search_document: "
-query_prefix = "search_query: "
+[[embed]]                               # may repeat: tried in order
+url = "http://localhost:8080"           # OpenAI-compatible, with or without /v1
+model = "nomic-embed-text-v1.5"         # what this service calls the model
+identity = "nomic"                      # what the vectors are kept by; default: model
+dimensions = 768
 trusted = true                          # may be sent protected text
-# password_command = "pass show"; password_name = "embed/key"
+# api_key_passname = "embed/key"; batch = 32; parallel = 1; timeout = 120
+# document_prefix = "…"; query_prefix = "…"
 
-[llm]
+[[summarize]]                           # the same, but for dimensions, batch, parallel and prefixes
+url = "http://localhost:8081"           # without it, the model is one of simonw's llm
 model = "…"
+context_tokens = 24000                  # longer texts are summarized in parts
 trusted = false
+# options = { temperature = 0 }
+
+[index]
+chunk_chars = 1500
+sqlite_vec = true
 
 [people]
 auto = "name"                           # name, email, off
@@ -760,6 +783,10 @@ confirm_requests = 500
 file_size = "200M"
 summary_tokens = 200000
 ```
+
+**One computer's own settings.** `<host>.toml` beside `config.toml`, named by the short host name (or `$INDIOCDB_HOST`), is read after it, so one directory can serve several computers. It overrides setting by setting, except that a task's services are taken from one file as a whole: a host lists those it uses. This and the keys of `[[embed]]` are orgface's, so its host files can be copied; `trusted`, the prefixes and `timeout` are indiocdb's additions.
+
+**Several services for a task** are tried in order. One may stand in for the first only if it has the same `identity`, since vectors of different models cannot be compared, and only if it is trusted when the first is, so that what may be sent does not depend on which of them is up. `doctor` tells of those never used. A key is `api_key`, `$INDIOCDB_EMBED_API_KEY` or `$INDIOCDB_SUMMARIZE_API_KEY`, or the first line of the pass(1) entry `api_key_passname`.
 
 Views are data, in the database. Sites, scopes and services are configuration, in the file. `indiocdb view save --file views.toml` exports and restores views as text.
 
@@ -792,7 +819,8 @@ src/indiocdb/
     docdb.py      document.json, taxonomy.json -> rows   (pure functions)
     indico.py     event.json, category.json -> rows      (pure functions)
   text/           extract.py, ocr.py, units.py (splitting), summarize.py
-  vectors.py      service client, cache, KNN, pooling
+  services.py     the model services: keys, order, trust
+  vectors.py      embedding, cache, KNN, pooling
   query/          parse.py, compile.py, dates.py, plan.py
   search.py       words, meaning, fusion, passages
   people.py       name keys, matcher (Appendix B), decisions, export, import
@@ -842,7 +870,7 @@ WCKB can use the same datasets as sources. A later `indiocdb` link type in WCKB 
 
 ## 15 Changes wanted in the remotes
 
-The remotes are the user's own projects, so these are practical. Until each exists, use the interim in the adapter.
+The remotes are the user's own projects, so these are practical. They are followed in the kata projects `gar-docdb` and `gar-indico`. Until each exists, use the interim in the adapter.
 
 | # | Package | Change | Interim | Priority |
 |---|---|---|---|---|
@@ -851,8 +879,9 @@ The remotes are the user's own projects, so these are practical. Until each exis
 | U3 | both | An option not to render HTML | Batch the calls | Medium; grows with the dataset |
 | U4 | indico | Fetch events in bulk from `export/categ/ID.json?detail=sessions` (up to 100 a page) | One request per event | Medium |
 | U5 | indico | Keep `creationDate`, `chairs`, `folders` and `hasAnyProtection` in the category's event list; the API already sends them | Known only at full depth | Medium: makes listing depth far more useful |
+| U6 | docdb | Names of event groups from `ListAllMeetings`, and the access groups from `ListGroups` | Written to `groups.json` by `taxa --remote` | Medium |
 
-For U1, the calendar gives times for events that documents name by ID. Merge by event ID, letting the calendar win for times and `document.json` for the event group. Session entries stay separate records, as in section 5.1.
+For U1, the calendar gives times for events that documents name by ID. Merge by event ID, letting the calendar win for times and `document.json` for the event group. Session entries stay separate records, as in section 5.1, except the only session of an event that a document names. After documents or the calendar were fetched, each such event that the calendar lacks is asked for once (at most 200 in one go), and the answer is kept as `session_of` in `events.json`. The two then are one record, the event's, with the session's times, place, moderators and topics. If the event gets a second session, the calendar lists the event itself, and the link is dropped.
 
 ## 16 Milestones
 
@@ -891,7 +920,7 @@ Each has a default, so none blocks the start.
 | Q4 | May names be joined automatically without an e-mail match? | Yes, when clear (9.2) |
 | Q5 | Should opening a listed-only event fetch it at once? | Yes: one request, and only when the user opens it |
 | Q6 | Keep file contents after extracting text? | Keep, with `drop` available |
-| Q7 | Which embedding model and LLM, and are they local? | None configured. Search works by words until one is set |
+| Q7 | Which embedding model and LLM, and are they local? | Set for each computer in its `<host>.toml`. Search works by words until one is set |
 
 ## Appendix A: schema
 

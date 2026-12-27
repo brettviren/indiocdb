@@ -35,6 +35,8 @@ class Work:
     check: Callable[[], None] = lambda: None
     #: Asked before a large fetch: ``(requests, what) -> go on?``  None: never go on.
     agree: Callable[[int, str], bool] | None = None
+    #: An access key given for this once (see ``Backend.access``).
+    access: dict[str, str] = field(default_factory=dict)
     #: Things the user should know, that did not stop the work.
     warnings: list[str] = field(default_factory=list)
 

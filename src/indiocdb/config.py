@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+import socket
 import tomllib
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -21,7 +22,7 @@ APP = "indiocdb"
 BACKENDS = ("docdb", "indico")
 #: Scripts of a DocDB site: a URL naming one is of such a site.
 DOCDB_SCRIPTS = ("DocumentDatabase", "ShowDocument", "RetrieveFile", "ListBy", "Search", "ListTopics", "ListAuthors",
-                 "ListEventsBy", "ListAllMeetings", "DisplayMeeting", "ShowCalendar")
+                 "ListEventsBy", "ListAllMeetings", "ListGroups", "DisplayMeeting", "ShowCalendar")
 _SITE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
@@ -33,6 +34,14 @@ def _home(variable: str, *default: str) -> Path:
 def config_path() -> Path:
     given = os.environ.get("INDIOCDB_CONFIG")
     return Path(given).expanduser() if given else _home("XDG_CONFIG_HOME", ".config") / "config.toml"
+
+
+def host_file(path: Path) -> Path:
+    """The file beside the settings that is for this computer only, ``<host>.toml`` (as orgface has).
+
+    The host is its short name, as ``hostname -s`` prints it, or ``$INDIOCDB_HOST``.
+    """
+    return path.with_name((os.environ.get("INDIOCDB_HOST") or socket.gethostname().partition(".")[0]) + ".toml")
 
 
 def zone(name: str) -> ZoneInfo:
@@ -87,6 +96,37 @@ class SiteConfig:
 
 
 @dataclass(frozen=True)
+class Service:
+    """A service with a model: one ``[[embed]]`` or ``[[summarize]]`` table.  See ``services``."""
+
+    model: str
+    #: The address of an OpenAI-compatible service, with or without ``/v1``.  None, for summaries only:
+    #: the model is one that simonw's ``llm`` knows.
+    url: str | None = None
+    #: Which model this is, whatever the service calls it: vectors and summaries are kept by it.
+    identity: str = ""
+    api_key: str | None = field(default=None, repr=False)
+    #: The pass(1) entry whose first line is the key.
+    api_key_passname: str | None = None
+    timeout: float = 120.0
+    #: Whether it may be sent text that is protected at its site.
+    trusted: bool = False
+    # -- embed
+    #: How many numbers a vector has; if given, other vectors are refused.
+    dimensions: int | None = None
+    #: Texts a request, and requests at once.
+    batch: int = 32
+    parallel: int = 1
+    document_prefix: str = ""
+    query_prefix: str = ""
+    # -- summarize
+    #: Longer texts are summarized in parts.
+    context_tokens: int = 24_000
+    #: Sent along with each request, such as ``temperature``.
+    options: dict = field(default_factory=dict, hash=False)
+
+
+@dataclass(frozen=True)
 class Limits:
     confirm_requests: int = 500
     file_size: int | None = 200 * 1024**2
@@ -102,8 +142,14 @@ class Config:
     week_start: str = "monday"
     sites: dict[str, SiteConfig] = field(default_factory=dict)
     scopes: dict[str, str] = field(default_factory=dict)
-    embed: dict = field(default_factory=dict)
-    llm: dict = field(default_factory=dict)
+    #: The services for each task, in the order to try.
+    embed: tuple[Service, ...] = ()
+    summarize: tuple[Service, ...] = ()
+    #: The most characters of a chunk, and whether sqlite-vec may be used.
+    chunk_chars: int = 1500
+    sqlite_vec: bool = True
+    #: The files the settings came from.
+    files: tuple[Path, ...] = ()
     people_auto: str = "name"
     limits: Limits = Limits()
     #: Where the web UI listens, on 127.0.0.1.
@@ -174,14 +220,74 @@ def _site(name: str, table: dict, data: Path, default_zone: str) -> SiteConfig:
                       track=tuple(tracks))
 
 
-def load(path: Path | None = None) -> Config:
-    path = path or config_path()
-    data, cache = _home("XDG_DATA_HOME", ".local", "share"), _home("XDG_CACHE_HOME", ".cache")
+_SERVICE = {"model": str, "url": str, "identity": str, "api_key": str, "api_key_passname": str,
+            "timeout": (int, float), "trusted": bool}
+_SERVICES = {
+    "embed": {**_SERVICE, "dimensions": int, "batch": int, "parallel": int, "document_prefix": str,
+              "query_prefix": str},
+    "summarize": {**_SERVICE, "context_tokens": int, "options": dict},
+}
+
+
+def services(task: str, tables: dict | list) -> tuple[Service, ...]:
+    """The services of ``[[embed]]`` or ``[[summarize]]``; a single table counts as a list of one."""
+    out = []
+    for table in tables if isinstance(tables, list) else [tables]:
+        where, known = f"[[{task}]]", _SERVICES[task]
+        if not isinstance(table, dict):
+            raise IndiocdbError(f"{where} must be a table")
+        _known(where, table, set(known))
+        for name, value in table.items():
+            kind = known[name]
+            if not isinstance(value, kind) or (isinstance(value, bool) and kind is not bool):
+                raise IndiocdbError(f"{where}: {name} = {value!r} is not of the right kind")
+            if isinstance(value, int | float) and kind is not bool and value <= 0:
+                raise IndiocdbError(f"{where}: {name} must be more than 0")
+        if not table.get("model"):
+            raise IndiocdbError(f"{where}: needs a model")
+        if "url" in table or task == "embed":
+            parts = urlsplit(table.get("url", ""))
+            if parts.scheme not in ("http", "https") or not parts.netloc:
+                raise IndiocdbError(f"{where}: url must be the service's http(s) address")
+        given = {"identity": table["model"], **table}
+        if task == "embed" and "nomic" in f"{given['identity']} {given['model']}".lower():
+            # what this model was trained with; orgface always sends these
+            given = {"document_prefix": "search_document: ", "query_prefix": "search_query: ", **given}
+        out.append(Service(**given))
+    return tuple(out)
+
+
+def _read(path: Path) -> dict:
     try:
-        raw = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        return tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     except (tomllib.TOMLDecodeError, OSError) as exc:
         raise IndiocdbError(f"{path}: {exc}") from None
-    _known(str(path), raw, {"timezone", "week_start", "site", "scopes", "embed", "llm", "people", "limits", "web"})
+
+
+def _over(under: dict, over: dict, whole: tuple[str, ...] = ()) -> dict:
+    """Settings over others: table by table and key by key, but for those of ``whole`` and lists."""
+    out = dict(under)
+    for k, v in over.items():
+        both = isinstance(v, dict) and isinstance(out.get(k), dict) and k not in whole
+        out[k] = _over(out[k], v) if both else v
+    return out
+
+
+def load(path: Path | None = None) -> Config:
+    """The settings: ``config.toml``, and over them those for this computer (``host_file``).
+
+    The services of a task are taken from one of the files as a whole: a host's file lists those that host
+    uses, rather than adding to another's.
+    """
+    path = path or config_path()
+    data, cache = _home("XDG_DATA_HOME", ".local", "share"), _home("XDG_CACHE_HOME", ".cache")
+    files = tuple(p for p in dict.fromkeys((path, host_file(path))) if p.exists())
+    raw: dict = {}
+    for p in files:
+        found = _read(p)
+        _known(str(p), found, {"timezone", "week_start", "site", "scopes", "embed", "summarize", "index", "people",
+                               "limits", "web"})
+        raw = _over(raw, found, tuple(_SERVICES))
     zone_name = raw.get("timezone") or local_zone_name()
     week_start = str(raw.get("week_start", "monday")).lower()
     if week_start not in WEEKDAYS:
@@ -196,12 +302,16 @@ def load(path: Path | None = None) -> Config:
     _known("[limits]", limits, set(Limits.__dataclass_fields__))
     if "file_size" in limits:
         limits = {**limits, "file_size": parse_size(limits["file_size"])}
+    index = raw.get("index", {})
+    _known("[index]", index, {"chunk_chars", "sqlite_vec"})
     auto = raw.get("people", {}).get("auto", "name")
     if auto not in ("name", "email", "off"):
         raise IndiocdbError("[people] auto is name, email or off")
     config = Config(path=path, data=data, cache=cache, timezone=zone_name, week_start=week_start, sites=sites,
-                    scopes=dict(raw.get("scopes", {})), embed=dict(raw.get("embed", {})),
-                    llm=dict(raw.get("llm", {})), people_auto=auto, limits=Limits(**limits),
+                    scopes=dict(raw.get("scopes", {})), embed=services("embed", raw.get("embed", [])),
+                    summarize=services("summarize", raw.get("summarize", [])),
+                    chunk_chars=int(index.get("chunk_chars", 1500)), sqlite_vec=index.get("sqlite_vec") is not False,
+                    files=files, people_auto=auto, limits=Limits(**limits),
                     port=int(raw.get("web", {}).get("port", 8765)))
     config.zone  # noqa: B018 - complain now, not in the middle of something
     for s in sites.values():
@@ -257,6 +367,8 @@ def add_site(config: Config, name: str, settings: dict) -> Config:
 def remove_site(config: Config, name: str) -> Config:
     config.site(name)
     doc = _edit(config.path)
+    if name not in doc.get("site", {}):
+        raise UsageError(f"{name} is not in {config.path} but in {host_file(config.path)}: remove it there")
     del doc["site"][name]
     _write(config.path, doc)
     return load(config.path)

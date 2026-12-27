@@ -79,6 +79,8 @@ def indico(url: str, category: int) -> None:
         print(f"   {len(events)} events, {client.requests} requests so far")
     full = timed("3. the same with contributions",
                  lambda: list(client.events(category, first, last, "contributions")))
+    if full is not None and len(full) != len(events or ()):
+        print(f"   {len(full)} events, though the listing had {len(events or ())}: events cannot be had in bulk here")
     if full:
         people = [p for e in full for c in e.get("contributions", ()) for p in c.get("speakers", ())]
         hashed = sum(bool(p.get("emailHash")) for p in people)

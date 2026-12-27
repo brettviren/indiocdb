@@ -13,8 +13,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from .. import IndiocdbError
+from ..config import Service
 from ..db import batches, marks, transaction
 from ..query.dates import now_iso
+from ..services import Services
 from ..work import Work
 from . import store
 from .units import whole
@@ -64,30 +66,43 @@ class _Task:
         return len(self.body) // PER_TOKEN + 400
 
 
-def _llm(settings: dict) -> Ask:
-    """The model of ``[llm]``, through simonw's ``llm``."""
-    try:
-        import llm
-    except ImportError:
-        raise IndiocdbError("summaries need the extra indiocdb[llm]") from None
-    from ..keys import service_key
-    try:
-        model = llm.get_model(settings["model"])
-    except llm.UnknownModelError:
-        raise IndiocdbError(f"[llm] model {settings['model']!r} is not known to llm (see: llm models)") from None
-    key = service_key(settings, "llm")
-
+def _ask(services: Services) -> Ask:
+    """Asks the services of ``[[summarize]]``: at their ``url``, or without one through simonw's ``llm``."""
     def ask(system: str, prompt: str) -> str:
-        options = dict(settings.get("options", {}))
-        try:
-            return model.prompt(prompt, system=system, stream=False, **({"key": key} if key else {}), **options).text()
-        except Exception as exc:  # noqa: BLE001 - each plugin has errors of its own
-            raise IndiocdbError(f"the model {settings['model']} failed: {exc}") from None
+        return services.ask(lambda s: (_chat if s.url else _llm)(services, s, system, prompt))
     return ask
 
 
+def _chat(services: Services, service: Service, system: str, prompt: str) -> str:
+    answer = services.post(service, "chat/completions", {
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}], "stream": False,
+        **service.options})
+    try:
+        return answer["choices"][0]["message"]["content"] or ""
+    except (KeyError, IndexError, TypeError) as exc:
+        raise IndiocdbError(f"the summarize service at {service.url} did not answer with a message: {exc!r}") from None
+
+
+def _llm(services: Services, service: Service, system: str, prompt: str) -> str:
+    try:
+        import llm
+    except ImportError:
+        raise IndiocdbError("[[summarize]] without a url needs the extra indiocdb[llm]") from None
+    try:
+        model = llm.get_model(service.model)
+    except llm.UnknownModelError:
+        raise IndiocdbError(f"[[summarize]] has no url, and its model {service.model!r} is not known to llm "
+                            "(see: llm models)") from None
+    key = services.key(service)
+    try:
+        return model.prompt(prompt, system=system, stream=False, **({"key": key} if key else {}),
+                            **service.options).text()
+    except Exception as exc:  # noqa: BLE001 - each plugin has errors of its own
+        raise IndiocdbError(f"the model {service.model} failed: {exc}") from None
+
+
 #: Makes the function that asks the model; tests put a fake here.
-make_ask: Callable[[dict], Ask] = _llm
+make_ask: Callable[[Services], Ask] = _ask
 
 
 def _prompt(title: str, body: str) -> str:
@@ -186,19 +201,16 @@ def _one(ask: Ask, task: _Task, kind: str, budget: int) -> str:
 def summarize(work: Work, record_ids: list[int], redo: bool = False, dry_run: bool = False,
               ask: Ask | None = None) -> Summarized:
     """Summarize the files of records, and those of the records that are events."""
-    settings, conn, out = work.config.llm, work.conn, Summarized()
-    model = settings.get("model")
-    if not model:
-        raise IndiocdbError("no language model is configured: set model in [llm]")
-    trusted = settings.get("trusted") is True
-    context = int(settings.get("context_tokens", 24_000))
+    services, conn, out = Services(work.config.summarize, "summarize"), work.conn, Summarized()
+    model, trusted = services.identity, services.trusted
+    context = min(s.context_tokens for s in services.services)
     limit = work.config.limits.summary_tokens
     tasks, events = plan(work, record_ids, model, trusted, redo, out)
     if dry_run:
         out.done, out.tokens = len(tasks) + len(events), sum(t.tokens for t in tasks) + 500 * len(events)
         return out
     if tasks or events:
-        ask = ask or make_ask(settings)
+        ask = ask or make_ask(services)
     total = len(tasks) + len(events)
 
     def do(task: _Task, kind: str, n: int) -> None:
@@ -234,7 +246,7 @@ def summarize(work: Work, record_ids: list[int], redo: bool = False, dry_run: bo
         else:
             do(task, "event", n)
     if out.withheld:
-        work.warn(f"{out.withheld} records are protected (or may be) and were not sent: [llm] is not trusted")
+        work.warn(f"{out.withheld} records are protected (or may be) and were not sent: [[summarize]] is not trusted")
     if out.over_budget:
         work.warn(f"{out.over_budget} summaries were left out: limits.summary_tokens ({limit}) was reached")
     return out

@@ -63,7 +63,7 @@ def test_mistakes(run):
     run("fetch", "nowhere", "topic:1", status=2)
     run("fetch", "dune", status=2)
     run("show", "docdb:nothing/doc/1", status=2)
-    run("fetch", "bnl", "event:999", status=0)
+    assert "no such event" in run("fetch", "bnl", "event:999", status=1)[1]
     assert run("ls", "--nonsense", status=2)[1]
 
 

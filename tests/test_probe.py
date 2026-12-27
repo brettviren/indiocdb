@@ -17,7 +17,7 @@ def test_probe(cfg, docdb, indico, capsys):
     said = capsys.readouterr().out
     assert "FAILED" not in said, said
     assert "3 events, 1 with times, 1 sessions" in said and "begins as iCal: True" in said
-    assert "speakers" in said
+    assert "speakers" in said and "in bulk" not in said
     for private in ("title", "Doe", "meeting", "Workshop", "a" * 32):
         assert private not in said.replace("'title'", "")
     assert main([]) == 2

@@ -40,8 +40,8 @@ def _isolate(monkeypatch, tmp_path_factory):
     }.items():
         monkeypatch.setenv(k, str(v))
     for k in list(os.environ):
-        if k.startswith(("DOCDB_", "INDICO_TOKEN", "INDIOCDB_")) or k.lower() in ("http_proxy", "https_proxy",
-                                                                                 "all_proxy"):
+        if k.startswith(("DOCDB_", "INDICO_TOKEN", "INDICO_ACCESS_KEY", "INDIOCDB_")) or k.lower() in (
+                "http_proxy", "https_proxy", "all_proxy"):
             monkeypatch.delenv(k)
 
 
@@ -49,6 +49,8 @@ def _isolate(monkeypatch, tmp_path_factory):
 def docdb():
     with fakes.serve("docdb") as s:
         s.topics.update({1: ("Far Detector", None), 2: ("TPC", 1), 3: ("Computing", None)})
+        s.event_groups.update({3: "Collaboration & board", 4: "Reviews"})
+        s.access_groups.update({1: "dune", 2: "Public"})
         s.add(100, 1, "TPC noise", "2026-09-01", topics=[2], files={"noise.pdf": b"noise v1"},
               abstract="Noise in the TPC.", keywords=["noise", "tpc"])
         s.add(100, 2, "TPC noise, revised", "2026-10-01", topics=[2],

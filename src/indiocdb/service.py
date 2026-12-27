@@ -27,6 +27,7 @@ from .query.dates import Range, parse_range
 from .query.parse import quote
 from .records import FileItem, Listing, RecordItem, Summary, by_uri, file_item, labeled, listing, load, select
 from .selector import Selector
+from .services import is_local, usable
 from .work import Work
 
 
@@ -249,7 +250,12 @@ class Service:
 
     def fetch_taxa(self, site: str, category: int = 0) -> int:
         """Bring the site's topics, or an Indico category and those just below it, into the index."""
-        return _ask_taxa(self.work(), self.config.site(site), category)
+        return self.fetch_taxa_told(site, category)[0]
+
+    def fetch_taxa_told(self, site: str, category: int = 0) -> tuple[int, list[str]]:
+        """The same, and what the user should know of it."""
+        work = self.work()
+        return _ask_taxa(work, self.config.site(site), category), work.warnings
 
     # -- listing
 
@@ -376,11 +382,18 @@ class Service:
         return planning.plan(self.conn, self.config, query, max_age, depth=depth)
 
     def submit(self, kind: str, site: str | None = None, *, background: bool = True, tell=None, agree=None,
-               **args) -> tuple[int, str]:
+               access_key: str | None = None, **args) -> tuple[int, str]:
         """Queue a job for the worker; or do it now, telling how it goes.  The job's number, and what it
-        came to."""
+        came to.
+
+        ``access_key`` is not kept with the job, so it can only be done now; ``access_key_pass`` among
+        ``args`` names an entry of ``pass`` instead.
+        """
         if kind not in jobs.KINDS:
             raise UsageError(f"no job {kind!r}")
+        if access_key and background:
+            raise UsageError("an access key itself is not left with a job: keep it in pass and give its name "
+                             "(--access-key-pass), or leave out --background")
         args = {k: v for k, v in args.items() if v not in (None, False, "", [])}
         site_id = core.ensure_site(self.conn, self.config.site(site)) if site else None
         if background:
@@ -388,7 +401,9 @@ class Service:
             jobs.start_worker(self.config)
             return job_id, ""
         job_id = jobs.add(self.conn, kind, site_id, args, state="running")
-        return job_id, jobs.run(self.conn, self.config, job_id, perform, tell, agree)
+        given = {"access_key": access_key} if access_key else {}
+        return job_id, jobs.run(self.conn, self.config, job_id,
+                                lambda work, kind, args: perform(work, kind, {**args, **given}), tell, agree)
 
     def fetch_steps(self, steps: Iterable[planning.Step], *, background: bool = True, tell=None, agree=None,
                     **args) -> list[tuple[int, str]]:
@@ -405,7 +420,7 @@ class Service:
         return out
 
     def refresh(self, site: str | None = None, *, background: bool = False, tell=None,
-                agree=None) -> list[tuple[int, str]]:
+                agree=None, **access) -> list[tuple[int, str]]:
         """Ask the tracked selectors again (section 4.4); one that fails doesn't stop the others."""
         out = []
         for name, t, selector, days in self.tracked(site):
@@ -413,7 +428,7 @@ class Service:
             try:
                 out.append(self.submit("fetch", name, background=background, tell=tell, agree=agree,
                                        selector=str(selector), **window(days),
-                                       **({"depth": "list"} if t.depth == "list" else {}), **stages))
+                                       **({"depth": "list"} if t.depth == "list" else {}), **stages, **access))
             except IndiocdbError as exc:
                 out.append((0, f"{name} {selector}: {exc}"))
         return out
@@ -701,13 +716,17 @@ class Service:
         out.append(("ok", "the database is sound") if broken == "ok" else ("problem", f"the database: {broken}"))
         out.append(("ok", "sqlite-vec is used") if vectors.attach(self.conn, self.config) else
                    ("note", "sqlite-vec is not used: vectors are compared in Python, which is slow for many"))
-        for table, name in ((self.config.embed, "embed"), (self.config.llm, "llm")):
-            url = table.get("url")
-            from .keys import is_local
-            if table.get("trusted") is True and not (url and is_local(url)):
-                out.append(("note", f"[{name}] is trusted, and not on this computer as far as can be told: protected "
-                                    "texts are sent to it. Being allowed to read a document does not mean being "
-                                    "allowed to send it out"))
+        out.append(("ok", "settings: " + (", ".join(map(str, self.config.files)) or "none")))
+        for name, given in (("embed", self.config.embed), ("summarize", self.config.summarize)):
+            for s in given:
+                where = f"{s.model} at {s.url}" if s.url else f"{s.model} of llm"
+                if s not in usable(given):
+                    out.append(("note", f"[[{name}]] {where} is never used: it is of another identity than the first "
+                                        "one, or is not trusted though the first one is"))
+                elif s.trusted and not is_local(s.url):
+                    out.append(("note", f"[[{name}]] {where} is trusted, and not on this computer as far as can be "
+                                        "told: protected texts are sent to it. Being allowed to read a document does "
+                                        "not mean being allowed to send it out"))
         for s in self.config.sites.values():
             if not annex.is_dataset(s.dataset):
                 out.append(("note", f"{s.name}: nothing fetched yet"))
@@ -752,6 +771,8 @@ def _ask_taxa(work: Work, s: SiteConfig, category: int) -> int:
         backend = base.make(s)
         asked = backend.taxa() if s.backend == "docdb" else backend.taxa(category=category)
         fetching._index(work, s)
+    for w in asked.warnings:
+        work.warn(f"{s.name}: {w}")
     return len(asked.found)
 
 
@@ -762,6 +783,7 @@ def perform(work: Work, kind: str, args: dict) -> str:
         site = config.site(args["site"])
         selector = fetching.resolve(conn, site, args["selector"])
         days = tuple(date.fromisoformat(args[k]) if args.get(k) else None for k in ("since", "until"))
+        work.access = {k: args[k] for k in ("access_key", "access_key_pass") if args.get(k)}
         if args.get("yes"):
             work.agree = lambda requests, what: True
         got = fetching.fetch(work, site, selector, days, depth=args.get("depth", "full"),
@@ -784,6 +806,8 @@ def perform(work: Work, kind: str, args: dict) -> str:
                 with annex.lock(site.dataset, site.name):
                     stats = core.index(conn, site, config, full=bool(args.get("full")), progress=work.say)
                 changed |= stats.accounts
+                for w in stats.warnings:
+                    work.warn(f"{site.name}: {w}")
                 told.append(f"{site.name}: {_plural(stats.records, 'record')} indexed, {stats.new} new")
         if changed or args.get("full"):
             people.match(conn, config)

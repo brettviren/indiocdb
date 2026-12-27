@@ -11,6 +11,7 @@ import pytest
 from helpers import DECEMBER, Embedder, fill, pdf
 
 from indiocdb import IndiocdbError, files, search, vectors
+from indiocdb.config import services
 from indiocdb.fetch import fetch
 from indiocdb.indexer import core
 from indiocdb.records import by_uri, select
@@ -174,9 +175,9 @@ def meaning(monkeypatch):
     return made
 
 
-def with_embed(work, **settings) -> Work:
-    return Work(work.conn, dataclasses.replace(
-        work.config, embed={"url": "http://localhost:1", "model": "fake", "trusted": True, **settings}))
+def with_embed(work, sqlite_vec=True, **settings) -> Work:
+    return Work(work.conn, dataclasses.replace(work.config, sqlite_vec=sqlite_vec, embed=services(
+        "embed", {"url": "http://localhost:1", "model": "fake", "trusted": True, **settings})))
 
 
 @pytest.mark.parametrize("extension", [True, False])

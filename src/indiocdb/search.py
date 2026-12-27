@@ -155,14 +155,16 @@ def search(conn: sqlite3.Connection, config: Config, text: str, within: str = ""
     notes, rankings = list(only.notes), {}
     known = query = None
     if mode != "words":
+        if embedder is None and config.embed:
+            embedder = vectors.make_embedder(config.embed)
         known, query, why = _ask(conn, config, text, embedder)
         if known is None:
             if mode == "meaning":
                 raise IndiocdbError(why)
-            if vectors.configured(config):
+            if config.embed:
                 notes.append(f"searched by words only: {why}")
-        elif not (embedder or vectors.make_embedder(config.embed)).local:
-            notes.append(f"the search was sent to {config.embed.get('url')}")
+        elif not embedder.local:
+            notes.append(f"the search was sent to {embedder.url}")
     deep = max(limit * 3, 50)
     if mode != "meaning":
         rankings["words"] = by_words(conn, text, only, deep)
@@ -192,16 +194,15 @@ def _count(values) -> dict[str, int]:
 
 def _ask(conn, config: Config, text: str, embedder):
     """The configured model's vectors and the query's own; or why there are none."""
-    if embedder is None and not vectors.configured(config):
-        return None, None, "no embedding service is configured ([embed])"
+    if embedder is None:
+        return None, None, "no embedding service is configured ([[embed]])"
     try:
-        embedder = embedder or vectors.make_embedder(config.embed)
         known = vectors.space(conn, config, embedder.identity)
         if known is None or not conn.execute("SELECT 1 FROM embedding LIMIT 1").fetchone():
             return None, None, "nothing is embedded yet (indiocdb embed)"
         query = vectors.unit_length(embedder([embedder.query_prefix + text])[0])
         if len(query) != known.dim:
-            return None, None, "the model's vectors have changed size; give it another identity in [embed]"
+            return None, None, "the model's vectors have changed size; give it another identity in [[embed]]"
         return known, query, ""
     except IndiocdbError as exc:
         return None, None, str(exc)
@@ -269,8 +270,8 @@ def similar(conn: sqlite3.Connection, config: Config, record_id: int, limit: int
     Its own parent and siblings (and parts) are left out unless ``everything``: they are near for being
     of one event.  Nothing is sent to the embedding service.
     """
-    if not vectors.configured(config):
-        raise IndiocdbError("no embedding service is configured ([embed])")
+    if not config.embed:
+        raise IndiocdbError("no embedding service is configured ([[embed]])")
     embedder = vectors.make_embedder(config.embed)
     known = vectors.space(conn, config, embedder.identity)
     query = vectors.whole_vector(conn, known, record_id) if known else None

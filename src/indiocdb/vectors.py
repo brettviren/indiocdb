@@ -16,15 +16,14 @@ import logging
 import math
 import sqlite3
 import struct
-import urllib.error
-import urllib.request
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from . import IndiocdbError
-from .config import Config
+from .config import Config, Service
 from .db import HERE, _open, batches, marks, transaction
-from .keys import is_local, service_key
+from .services import Services
 from .work import Work
 
 log = logging.getLogger(__name__)
@@ -36,48 +35,36 @@ K_MAX = 4096
 # -- the service ----------------------------------------------------------------------------
 
 
-class Embedder:
-    """An OpenAI-compatible ``/v1/embeddings`` service, as ``[embed]`` describes it."""
+class Embedder(Services):
+    """OpenAI-compatible ``/v1/embeddings`` services with one model, as ``[[embed]]`` describes them."""
 
-    def __init__(self, settings: dict) -> None:
-        if not settings.get("url") or not settings.get("model"):
-            raise IndiocdbError("no embedding service is configured: set url and model in [embed]")
-        self.settings = settings
-        self.url = settings["url"].rstrip("/").removesuffix("/v1")
-        self.model = settings["model"]
-        self.identity = settings.get("identity") or self.model
-        self.batch = int(settings.get("batch", 32))
-        self.timeout = float(settings.get("timeout", 120))
-        self.document_prefix = settings.get("document_prefix", "")
-        self.query_prefix = settings.get("query_prefix", "")
-        self.trusted = settings.get("trusted") is True
-        self.local = is_local(self.url)
-        self._key: str | None = None
+    def __init__(self, services: tuple[Service, ...]) -> None:
+        super().__init__(services, "embed")
+        #: What every one of them takes.
+        self.batch = min(s.batch for s in self.services)
+        self.parallel = self.first.parallel
+        # part of what a vector is of, so the same whichever answers
+        self.document_prefix, self.query_prefix = self.first.document_prefix, self.first.query_prefix
 
     def __call__(self, texts: list[str]) -> list[list[float]]:
-        headers = {"Content-Type": "application/json"}
-        self._key = self._key or service_key(self.settings, "embed")
-        if self._key:
-            headers["Authorization"] = f"Bearer {self._key}"
-        body = json.dumps({"model": self.model, "input": texts}).encode()
+        return self.ask(lambda service: self._embed(service, texts))
+
+    def _embed(self, service: Service, texts: list[str]) -> list[list[float]]:
+        answer = self.post(service, "embeddings", {"input": texts})
         try:
-            with urllib.request.urlopen(urllib.request.Request(f"{self.url}/v1/embeddings", body, headers),
-                                        timeout=self.timeout) as r:
-                data = json.load(r)["data"]
-            out = [d["embedding"] for d in sorted(data, key=lambda d: d["index"])]
-        except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as exc:
-            raise IndiocdbError(f"the embedding service at {self.url} failed: {exc}") from None
+            out = [d["embedding"] for d in sorted(answer["data"], key=lambda d: d["index"])]
+        except (KeyError, TypeError) as exc:
+            raise IndiocdbError(f"the embed service at {service.url} did not answer with vectors: {exc!r}") from None
         if len(out) != len(texts):
-            raise IndiocdbError(f"the embedding service at {self.url} answered {len(out)} of {len(texts)} texts")
+            raise IndiocdbError(f"the embed service at {service.url} answered {len(out)} of {len(texts)} texts")
+        if wrong := {len(v) for v in out} - {service.dimensions or len(out[0])}:
+            raise IndiocdbError(f"the embed service at {service.url} gives vectors of {wrong.pop()} numbers, not "
+                                f"{service.dimensions or len(out[0])}")
         return out
 
 
-#: Makes the service from the settings; tests put a fake here.
-make_embedder: Callable[[dict], Embedder] = Embedder
-
-
-def configured(config: Config) -> bool:
-    return bool(config.embed.get("url") and config.embed.get("model"))
+#: Makes the embedder from the settings; tests put a fake here.
+make_embedder: Callable[[tuple[Service, ...]], Embedder] = Embedder
 
 
 # -- vectors ------------------------------------------------------------------------------------
@@ -142,7 +129,7 @@ class Space:
         for key, v in vectors.items():
             if len(v) != self.dim:
                 raise IndiocdbError(f"the model now gives {len(v)} numbers a vector, not {self.dim}: if it is another "
-                                    "model, give it another 'identity' in [embed]")
+                                    "model, give it another 'identity' in [[embed]]")
             blob = pack(v)
             row = self.conn.execute("INSERT OR IGNORE INTO vectors.vector (model_id, vec_key, vec) VALUES (?, ?, ?)",
                                     (self.model_id, key, blob))
@@ -182,7 +169,7 @@ def attach(conn: sqlite3.Connection, config: Config) -> bool:
         cache.executescript((HERE / "vectors.sql").read_text(encoding="utf-8"))
         cache.close()
         conn.execute("ATTACH ? AS vectors", (str(config.vectors),))
-    if config.embed.get("sqlite_vec") is False:
+    if not config.sqlite_vec:
         return False
     try:
         conn.execute("SELECT vec_version()")
@@ -266,7 +253,7 @@ def embed(work: Work, record_ids: list[int] | None = None, embedder: Embedder | 
         known = _embed_texts(work, embedder, known, some, out)
         out.texts += len(some)
     if out.withheld:
-        work.warn(f"{out.withheld} texts are protected (or may be) and were not sent: [embed] is not trusted")
+        work.warn(f"{out.withheld} texts are protected (or may be) and were not sent: [[embed]] is not trusted")
     return out
 
 
@@ -291,10 +278,12 @@ def _embed_texts(work: Work, embedder: Embedder, known: Space | None, text_ids: 
     texts = {key: sent for us in units.values() for cs in us.values() for _, key, sent in cs}
     todo = sorted(known.missing(list(texts))) if known else sorted(texts)
     made: dict[str, list[float]] = {}
-    for some in batches(todo, embedder.batch):  # no transaction is open while the service works
-        work.check()
-        for key, v in zip(some, embedder([texts[k] for k in some]), strict=True):
-            made[key] = unit_length(v)
+    requests = list(batches(todo, embedder.batch))
+    with ThreadPoolExecutor(embedder.parallel) as pool:
+        for some in batches(requests, embedder.parallel):  # no transaction is open while the service works
+            work.check()
+            for keys, got in zip(some, pool.map(lambda ks: embedder([texts[k] for k in ks]), some), strict=True):
+                made.update((k, unit_length(v)) for k, v in zip(keys, got, strict=True))
     out.sent += len(todo)
     if known is None:
         known = space(conn, work.config, embedder.identity, len(next(iter(made.values()))))

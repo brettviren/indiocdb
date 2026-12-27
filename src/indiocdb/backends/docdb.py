@@ -3,13 +3,18 @@
 
 """DocDB sites, through ``annex_docdb``: the only module that imports it.
 
-Two things the remote does not ingest yet are fetched here with its signed-in client (design, section
-15, U1 and U2) and written beside its own files:
+Some things the remote does not ingest yet are fetched here with its signed-in client (design, section
+15: U1, U2 and U6) and written beside its own files:
 
 ``HOST/events.json``
-    The site's calendar, from ``ListEventsBy?allevents=1&format=ical``.
+    The site's calendar, from ``ListEventsBy?allevents=1&format=ical``.  ``session_of`` tells which session
+    an event with only one is given as, from ``ListEventsBy?eventid=N&format=ical`` (see ``link_sessions``).
 ``HOST/authors.json``
     The authors, from the links of the ``ListAuthors`` page.
+``HOST/groups.json``
+    Two kinds of groups that have nothing to do with each other.  ``eventgroups``, series of events, from
+    ``ListAllMeetings``: DocDB's XML has only their numbers.  ``groups``, those who may see or change
+    documents (``viewgroup`` and ``modifygroup`` in the XML), from ``ListGroups``.
 """
 
 from __future__ import annotations
@@ -29,7 +34,9 @@ from ..selector import Selector
 from . import annex
 from .base import Asked, Backend, Progress, quiet
 
-EVENTS_JSON, AUTHORS_JSON = "events.json", "authors.json"
+EVENTS_JSON, AUTHORS_JSON, GROUPS_JSON = "events.json", "authors.json", "groups.json"
+#: How many events to ask for their session in one go; each costs a request.
+LINKS = 200
 ERRORS = (DocDBError, ingest.IngestError, settings.SettingsError, auth.AuthError, repo.RepoError,
           records.RecordError, tree.TreeError)
 
@@ -140,8 +147,28 @@ class DocDB(Backend):
             raise IndiocdbError(str(exc)) from None
         old = annex.read_json(self.top / self.prefix / tree.TAXONOMY_JSON)
         data = tree.taxonomy_record(self.site.url, old, topics, [])
-        done = self._write(tree.TAXONOMY_JSON, data, "Topics")
-        return Asked(found=[int(k) for k in topics], requests=client.requests, committed=done)
+        annex.write_json(self.top, f"{self.prefix}/{tree.TAXONOMY_JSON}", data)
+        warnings: list[str] = []
+        done = self._write(GROUPS_JSON, self._groups(client, progress, warnings), "Topics and groups")
+        return Asked(found=[int(k) for k in topics], warnings=warnings, requests=client.requests, committed=done)
+
+    def _groups(self, client, progress: Progress, warnings: list[str]) -> dict:
+        """What ``groups.json`` holds (U6).  A page that cannot be had or read leaves what was known."""
+        old = annex.read_json(self.top / self.prefix / GROUPS_JSON) or {}
+        out = {"site": self.site.url}
+        for key, script, parameter, what in (("eventgroups", "ListAllMeetings", "eventgroupid", "event groups"),
+                                             ("groups", "ListGroups", "groupid", "groups")):
+            progress(f"the list of {what}")
+            found: list[dict] = []
+            try:
+                found = link_list(client.request(client.url(script))[0].text, parameter, "description", "ListBy")
+                why = "none found on the page"
+            except ERRORS as exc:
+                why = str(exc)
+            if not found:
+                warnings.append(f"{what} ({script}): {why}")
+            out[key] = {str(g["id"]): g for g in found} or old.get(key) or {}
+        return out
 
     def calendar(self, progress: Progress = quiet) -> Asked:
         """Bring the site's own events into ``events.json`` (U1)."""
@@ -153,8 +180,48 @@ class DocDB(Backend):
             raise IndiocdbError(f"the calendar could not be had: {exc}") from None
         warnings: list[str] = []
         events = calendar_events(response.body, warnings)
-        done = self._write(EVENTS_JSON, {"site": self.site.url, "events": events}, "Calendar")
+        old = annex.read_json(self.top / self.prefix / EVENTS_JSON) or {}
+        data = {"site": self.site.url, "events": events}
+        if links := still_linked(old.get("session_of") or {}, events):
+            data["session_of"] = links
+        done = self._write(EVENTS_JSON, data, "Calendar")
         return Asked(found=[e["id"] for e in events], warnings=warnings, requests=client.requests, committed=done)
+
+    def link_sessions(self, progress: Progress = quiet) -> Asked:
+        """Find the session that stands in the calendar for an event that a document names.
+
+        DocDB's calendar has every event, except that one with a single session and no breaks is given as
+        that session, without the event's number.  Asked for that event only, it answers with just the
+        session.  That is asked once for each event; None is kept for one that has no such answer, such as
+        when the user may not see it, until the calendar is fetched again.
+        """
+        data = annex.read_json(self.top / self.prefix / EVENTS_JSON)
+        if not data:
+            return Asked()
+        named = (annex.read_json(self.top / self.prefix / tree.TAXONOMY_JSON) or {}).get("events") or {}
+        links = dict(data.get("session_of") or {})
+        listed = {str(e["id"]) for e in data["events"] if e["kind"] == "event"}
+        todo = sorted(set(named) - listed - set(links), key=int, reverse=True)
+        if not todo:
+            return Asked()
+        out, client = Asked(), self._client()
+        for n, number in enumerate(todo[:LINKS]):
+            progress(f"events with one session: {n + 1} of {min(len(todo), LINKS)}")
+            try:
+                response, _ = client.request(client.url("ListEventsBy", eventid=number, format="ical"))
+                answer = calendar_events(response.body)
+            except (*ERRORS, IndiocdbError) as exc:
+                out.warnings.append(f"which sessions belong to {len(todo) - n} events could not be asked, and is "
+                                    f"tried again with the next fetch: {exc}")
+                break
+            links[number] = answer[0]["id"] if [e["kind"] for e in answer] == ["session"] else None
+        else:
+            if len(todo) > LINKS:
+                out.warnings.append(f"{len(todo) - LINKS} more events are asked for their session with the next fetch")
+        out.requests = client.requests
+        data["session_of"] = {k: links[k] for k in sorted(links, key=int)}
+        out.committed = self._write(EVENTS_JSON, data, "Sessions of events")
+        return out
 
     def authors(self, progress: Progress = quiet) -> Asked:
         """Bring the site's list of authors into ``authors.json`` (U2)."""
@@ -219,8 +286,13 @@ def calendar_events(body: bytes, warnings: list[str] | None = None) -> list[dict
         all_day = not isinstance(start, datetime)
         event = {"id": number, "kind": kind, "title": str(item.get("SUMMARY", "")).strip(), "all_day": all_day,
                  "start": start and start.isoformat(), "end": end and end.isoformat()}
-        for key, name in (("LOCATION", "location"), ("DESCRIPTION", "description")):
-            if text := str(item.get(key, "")).strip():
+        # who moderates it and its topics are names in a row; the indexer finds whose they are
+        for key, name in (("LOCATION", "location"), ("DESCRIPTION", "description"), ("X-MODERATORS", "moderators"),
+                          ("X-TOPICS", "topics")):
+            text = _raw(item, key).strip()
+            if key.startswith("X-"):  # icalendar leaves iCal's escapes in what it doesn't know
+                text = re.sub(r"\\([;,\\])", r"\1", text)
+            if text:
                 event[name] = text
         if url:
             event["url"] = url
@@ -231,6 +303,15 @@ def calendar_events(body: bytes, warnings: list[str] | None = None) -> list[dict
             warnings.append(f"the calendar has {len(values)} events {what} ("
                             + ", ".join(f"{n} like {shape!r}" for shape, n in shapes) + ")")
     return [found[k] for k in sorted(found)]
+
+
+def still_linked(links: dict[str, int | None], events: list[dict]) -> dict[str, int]:
+    """The links from an event to its only session that a new calendar leaves standing.
+
+    One that got another session is an event of its own in the calendar, and a session may be gone.
+    """
+    listed = {(e["kind"], e["id"]) for e in events}
+    return {n: s for n, s in links.items() if ("session", s) in listed and ("event", int(n)) not in listed}
 
 
 #: A zone where DocDB puts it.
@@ -304,11 +385,12 @@ def _event_id(uid: str, url: str) -> tuple[str, int | None]:
     return "event", None
 
 
-class _Authors(HTMLParser):
-    """Links ``ListBy?authorid=N``: the text is a name, the title an institution."""
+class _Links(HTMLParser):
+    """Links such as ``ListBy?authorid=N``: the text is a name, the title tells more."""
 
-    def __init__(self) -> None:
+    def __init__(self, parameter: str, title: str, script: str) -> None:
         super().__init__(convert_charrefs=True)
+        self.parameter, self.title, self.script = parameter, title, script
         self.found: dict[int, dict] = {}
         self._link: tuple[int, str] | None = None
         self._text: list[str] = []
@@ -317,8 +399,9 @@ class _Authors(HTMLParser):
         if tag != "a":
             return
         a = dict(attrs)
-        number = parse_qs(urlsplit(a.get("href") or "").query).get("authorid", [""])[0]
-        if number.isdigit():
+        parts = urlsplit(a.get("href") or "")
+        number = parse_qs(parts.query).get(self.parameter, [""])[0]
+        if number.isdigit() and parts.path.endswith(self.script):
             self._link, self._text = (int(number), a.get("title") or ""), []
 
     def handle_data(self, data):
@@ -327,15 +410,20 @@ class _Authors(HTMLParser):
 
     def handle_endtag(self, tag):
         if tag == "a" and self._link:
-            number, institution = self._link
+            number, title = self._link
             if name := " ".join("".join(self._text).split()):
                 self.found.setdefault(number, {"id": number, "name": name, **(
-                    {"institution": " ".join(institution.split())} if institution.strip() else {})})
+                    {self.title: " ".join(title.split())} if title.strip() else {})})
             self._link = None
 
 
 def author_list(page: str) -> list[dict]:
-    parser = _Authors()
+    return link_list(page, "authorid", "institution")
+
+
+def link_list(page: str, parameter: str, title: str, script: str = "") -> list[dict]:
+    """What a page links to by number: ``{id, name}``, with a link's title, if it has one, as ``title``."""
+    parser = _Links(parameter, title, script)
     parser.feed(page)
     parser.close()
     return [parser.found[k] for k in sorted(parser.found)]
