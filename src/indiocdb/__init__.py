@@ -6,7 +6,8 @@
 See ``indiocdb-design.md`` for the design; section numbers in docstrings refer to it.
 """
 
-__version__ = "0.1.0"
+#: Also in pyproject.toml; a release is tagged ``v<version>``.
+__version__ = "0.2.0"
 
 
 class IndiocdbError(Exception):

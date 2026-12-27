@@ -1,6 +1,6 @@
 [project]
 name = "indiocdb"
-version = "0.1.0"
+version = "0.2.0"
 description = "A personal catalog of DocDB and Indico instances: lazy fetch, search, views and feeds"
 readme = "README.md"
 license = "GPL-3.0-or-later"

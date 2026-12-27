@@ -177,6 +177,12 @@ class Indico(Backend):
         return Asked(found=[int(s["id"]) for s in info.get("subcategories") or ()], requests=client.requests,
                      committed=done)
 
+    def pages(self) -> None:
+        try:
+            ingest.rerender(self.top, [self.prefix])
+        except ERRORS as exc:
+            raise IndiocdbError(str(exc)) from None
+
     # -- events
 
     def fetch(self, events: list[int], message: str = "", progress: Progress = quiet) -> Asked:

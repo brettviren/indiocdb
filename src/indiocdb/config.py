@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import socket
+import sys
 import tomllib
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -75,6 +77,19 @@ class Track:
 
 
 @dataclass(frozen=True)
+class Peer:
+    """Another indiocdb that has the same site: one ``[[site.NAME.peer]]``.  See ``peers``."""
+
+    name: str
+    #: Its dataset of the site: a path, or ``[user@]host:path``.
+    path: str
+    #: What it calls the site; empty: the same as here.
+    site: str = ""
+    #: What runs indiocdb there; None: found out from the dataset.
+    command: str | None = None
+
+
+@dataclass(frozen=True)
 class SiteConfig:
     name: str
     backend: str
@@ -84,6 +99,7 @@ class SiteConfig:
     timezone: str
     label: str
     track: tuple[Track, ...] = ()
+    peers: tuple[Peer, ...] = ()
 
     @property
     def zone(self) -> ZoneInfo:
@@ -197,7 +213,7 @@ def _known(where: str, table: dict, allowed: set[str]) -> None:
 
 def _site(name: str, table: dict, data: Path, default_zone: str) -> SiteConfig:
     where = f"[site.{name}]"
-    _known(where, table, {"backend", "url", "canonical", "timezone", "label", "dataset", "track"})
+    _known(where, table, {"backend", "url", "canonical", "timezone", "label", "dataset", "track", "peer"})
     if not _SITE_NAME.match(name):
         raise IndiocdbError(f"{where}: a site's name is letters, digits, '.', '_' and '-'")
     url = str(table.get("url", "")).rstrip("/")
@@ -213,11 +229,26 @@ def _site(name: str, table: dict, data: Path, default_zone: str) -> SiteConfig:
         if t.get("depth", "full") not in ("list", "full"):
             raise IndiocdbError(f"[[site.{name}.track]]: depth is list or full")
         tracks.append(Track(**t))
+    peers: list[Peer] = []
+    for p in table.get("peer", ()):
+        _known(f"[[site.{name}.peer]]", p, set(Peer.__dataclass_fields__))
+        if not all(isinstance(v, str) for v in p.values()) or not p.get("name") or not p.get("path"):
+            raise IndiocdbError(f"[[site.{name}.peer]]: needs a name and a path")
+        check_peer_name(p["name"])
+        if any(q.name == p["name"] for q in peers):
+            raise IndiocdbError(f"[[site.{name}.peer]]: two are named {p['name']}")
+        peers.append(Peer(**p))
     dataset = Path(table["dataset"]).expanduser() if "dataset" in table else data / "sites" / name
     return SiteConfig(name=name, backend=table["backend"], url=url,
                       canonical=table.get("canonical") or urlsplit(url).netloc, dataset=dataset,
                       timezone=table.get("timezone", default_zone), label=table.get("label", name),
-                      track=tuple(tracks))
+                      track=tuple(tracks), peers=tuple(peers))
+
+
+def check_peer_name(name: str) -> str:
+    if not _SITE_NAME.match(name) or name == "all" or name.endswith((".lock", ".")) or ".." in name:
+        raise UsageError(f"{name!r} can't name a peer: use letters, digits, '.', '_' and '-', and not 'all'")
+    return name
 
 
 _SERVICE = {"model": str, "url": str, "identity": str, "api_key": str, "api_key_passname": str,
@@ -337,11 +368,20 @@ def _edit(path: Path):
     return tomlkit.parse(path.read_text(encoding="utf-8")) if path.exists() else tomlkit.document()
 
 
+def _filled(table: dict) -> dict:
+    """Settings without tables that hold nothing."""
+    out = {k: _filled(v) if isinstance(v, dict) else v for k, v in table.items()}
+    return {k: v for k, v in out.items() if v != {}}
+
+
 def _write(path: Path, doc) -> None:
     import tomlkit
+    text = tomlkit.dumps(doc)
+    if _filled(tomllib.loads(text)) != _filled(doc.unwrap()):  # rather than spoil a file that a person wrote
+        raise IndiocdbError(f"{path} could not be changed safely: edit it by hand")
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{os.getpid()}")
-    temporary.write_text(tomlkit.dumps(doc), encoding="utf-8")
+    temporary.write_text(text, encoding="utf-8")
     temporary.replace(path.resolve())
 
 
@@ -371,4 +411,50 @@ def remove_site(config: Config, name: str) -> Config:
         raise UsageError(f"{name} is not in {config.path} but in {host_file(config.path)}: remove it there")
     del doc["site"][name]
     _write(config.path, doc)
+    here = host_file(config.path)  # what is left there would be a site without a URL
+    if name in (doc := _edit(here)).get("site", {}):
+        del doc["site"][name]
+        _write(here, doc)
     return load(config.path)
+
+
+def _set_here(config: Config, site: str, key: str, value) -> Config:
+    """Set something of a site for this computer only: paths and peers seldom hold on another."""
+    import tomlkit
+    config.site(site)
+    here = host_file(config.path)
+    doc = _edit(here)
+    sites = doc.setdefault("site", tomlkit.table(is_super_table=True))
+    if site not in sites:
+        sites[site] = tomlkit.table()
+    sites[site][key] = value
+    _write(here, doc)
+    return load(config.path)
+
+
+def set_dataset(config: Config, site: str, dataset: Path) -> Config:
+    return _set_here(config, site, "dataset", str(dataset))
+
+
+def set_peers(config: Config, site: str, peers: list[Peer]) -> Config:
+    """Write all the peers of a site: the list in the host's file stands in place of that in ``config.toml``."""
+    import tomlkit
+    tables = tomlkit.aot()
+    for p in peers:
+        table = tomlkit.table()
+        for k in ("name", "path", "site", "command"):
+            if v := getattr(p, k):
+                table.add(k, v)
+        tables.append(table)
+    return _set_here(config, site, "peer", tables if peers else tomlkit.array())
+
+
+def own_command(config: Config) -> str:
+    """A shell command that runs this very instance: its program, with its settings, index and cache."""
+    program = Path(sys.executable).with_name(APP)
+    run = [str(program)] if program.exists() else [sys.executable, "-m", APP]
+    env = {"INDIOCDB_CONFIG": config.path.absolute(), "XDG_DATA_HOME": config.data.parent.absolute(),
+           "XDG_CACHE_HOME": config.cache.parent.absolute()}
+    if host := os.environ.get("INDIOCDB_HOST"):
+        env["INDIOCDB_HOST"] = host
+    return shlex.join(["env", *(f"{k}={v}" for k, v in env.items()), *run])

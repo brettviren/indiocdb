@@ -257,6 +257,33 @@ def embed(work: Work, record_ids: list[int] | None = None, embedder: Embedder | 
     return out
 
 
+def link(work: Work) -> int:
+    """Let the vectors that came from elsewhere stand for the texts here, asking no service; how many texts."""
+    if not work.config.embed:
+        return 0  # nor could a query be embedded; when a service is configured, 'embed' finds them
+    conn, embedder = work.conn, make_embedder(work.config.embed)
+    _forget_other_prefix(conn, embedder.document_prefix)
+    known = space(conn, work.config, embedder.identity)
+    if known is None:
+        return 0
+    todo = [r[0] for r in conn.execute(
+        "SELECT t.text_id FROM text t WHERE EXISTS (SELECT 1 FROM unit u WHERE u.text_id = t.text_id) "
+        "AND NOT EXISTS (SELECT 1 FROM embedding e WHERE e.text_id = t.text_id) ORDER BY t.text_id")]
+    n = 0
+    for some in batches(todo, 64):
+        work.check()
+        keys: dict[int, set[str]] = {}
+        for r in conn.execute(f"SELECT u.text_id, u.label, c.title, c.body FROM unit u JOIN chunk c USING (unit_id) "
+                              f"WHERE u.text_id IN ({marks(some)})", some):
+            keys.setdefault(r["text_id"], set()).add(
+                text_key(_sent(embedder.document_prefix, r["title"], r["label"], r["body"])))
+        lacking = known.missing(list(set().union(*keys.values())))
+        if whole := [t for t, ks in keys.items() if not ks & lacking]:
+            _embed_texts(work, embedder, known, whole, Embedded())
+            n += len(whole)
+    return n
+
+
 def _forget_other_prefix(conn: sqlite3.Connection, prefix: str) -> None:
     """The prefix is part of what is embedded: with another one, what stands for what starts over."""
     row = conn.execute("SELECT value FROM setting WHERE name = 'document_prefix'").fetchone()

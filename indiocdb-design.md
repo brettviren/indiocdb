@@ -314,6 +314,27 @@ The planner of section 4.6 finds the missing selectors and windows. A window cou
 3. **Indico.** Use the `under:` categories, else the site's tracked categories, over the window. With neither, plan nothing and say "name a category". Never fall back silently to `category:0`.
 4. Drop what coverage already satisfies. Report terms the backend cannot filter by, such as a person at Indico, as "will fetch N events to find these".
 
+### 4.7 Peers
+
+Two instances with the same site (the same backend, canonical name and prefix) can share it. `indiocdb peer add SITE PATH` sets up both ends, where `PATH` is the peer's dataset, or `[user@]host:path`. `indiocdb peers pull|push|sync` then keeps them up to date.
+
+**Reaching the peer.** This end runs `indiocdb peer-serve` there, in a shell or by ssh, and sends it requests as lines of JSON. So only one end needs to reach the other. The first line of the answer tells the version and the protocol's number. Each instance notes in its datasets' `.git/config` the command that runs it (`indiocdb.command`), so the path of a dataset is enough to find its instance.
+
+**Datasets.** Each is a git remote of the other, asked for files before the site is (over ssh at cost 150, against the site's 200). A push goes to `refs/remotes/NAME/` at the peer, which merges it itself, since its branch is checked out. Datasets that were begun apart have no common history, and are merged all the same. Files changed on both sides are settled without asking (`backends/merging.py`):
+
+| File | Outcome |
+|---|---|
+| `event.json`, annexed files | That of whoever changed it last |
+| `document.json` | The later one, with the versions that only the other has |
+| Listings, taxonomies and the like | Both joined |
+| `index.html` | Made again |
+
+Datasets begun apart also have a special remote each for the site, by the same name. They are renamed by UUID and both enabled, since a file may be known on one only. git-annex uses no special remote set up elsewhere until someone has looked at it. indiocdb does that by comparing the configuration git-annex shows with the site's own URL. One that differs is left alone, and the user is told.
+
+**The rest** (`exchange.py`). One side offers a list, the other says what it wants of it. Records are named by URI, files by path, vectors and summaries by the hash of their text. Of two versions the one made later stays. Vectors are linked to texts without asking a service. Coverage is shared too, being true of the merged dataset. Views, decisions about people and settings are not.
+
+**Limits.** An instance without `[[embed]]` keeps the vectors it is given, but doesn't pass them on.
+
 ## 5 Data model
 
 The full schema is in [Appendix A](#appendix-a-schema).
@@ -748,6 +769,11 @@ window = "-30d.."
 backend = "indico"
 url = "https://indico.bnl.gov"
 
+[[site.bnl-indico.peer]]                # written to <host>.toml by `peer add`
+name = "hokum"
+path = "hokum:/srv/bv/annexes/bnl-indico"
+# site = "bnl"; command = "/path/to/indiocdb"
+
 [site.fnal-indico]
 backend = "indico"
 url = "https://indico.fnal.gov"
@@ -800,7 +826,8 @@ The database holds protected material in readable form: treat it like the user's
 4. **Web UI:** bind to 127.0.0.1. Require a token, given once in the URL and then kept in an `HttpOnly` cookie. Check the `Host` header against DNS rebinding, and use a CSRF field on every form. WCKB's `web/__init__.py` does all of this.
 5. **Fetched content is hostile.** Escape all site text in templates. Sanitize any HTML shown, such as minutes. Serve files with `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`. Never serve a path outside a dataset; resolve symlinks first, since annexed files are symlinks into `.git/annex`.
 6. **Prompt injection.** Slides can contain instructions. The summarizer gets no tools, and its output is shown as untrusted text and never acted on.
-7. **Being a good client.** Keep the remotes' pause and retry behavior. Run one job per site. Never fetch a whole site implicitly.
+7. **A peer is trusted with everything of a site** (section 4.7): protected records, the text of protected files, and files. `trusted` and the remotes' `shareprotected` say nothing of peers. Its user should be one who may see it all.
+8. **Being a good client.** Keep the remotes' pause and retry behavior. Run one job per site. Never fetch a whole site implicitly.
 
 ## 13 Code layout
 
@@ -809,9 +836,12 @@ src/indiocdb/
   config.py       settings, paths
   db.py           connections, schema, migrations (PRAGMA user_version)
   schema.sql      Appendix A
+  peers.py        peers: reaching them, setting them up, pull and push
+  exchange.py     texts, summaries, vectors and coverage for peers
   backends/
     base.py       Backend protocol: check, taxa, resolve, estimate, list, fetch, get, drop
     docdb.py      the only module importing annex_docdb
+    merging.py    merging a peer's dataset
     indico.py     the only module importing annex_indico
     annex.py      git and git-annex commands: diff, get --json, drop, whereis
   indexer/

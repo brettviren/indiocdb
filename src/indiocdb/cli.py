@@ -255,6 +255,122 @@ def taxa(site_name: str, name: str | None, remote: bool, category: int, depth: i
         _note("nothing known" + ("" if remote else "; --remote asks the site"))
 
 
+# -- peers -------------------------------------------------------------------------------------------
+
+
+@main.group("peer")
+def peer_group() -> None:
+    """Share sites with other indiocdb instances (also: peers)."""
+
+
+main.add_command(peer_group, "peers")
+
+
+@peer_group.command("add")
+@click.argument("site_name", metavar="SITE")
+@click.argument("path")
+@click.option("--remote-site", help="What the peer calls the site, if not the same.")
+@click.option("--name", help="What to call the peer (default: its host, or taken from the path).")
+@click.option("--remote-command", help="What runs indiocdb there, if it isn't found by itself.")
+@click.option("--back", metavar="PATH", help="Where the peer finds this instance's dataset, if not as guessed.")
+def peer_add(site_name: str, path: str, remote_site: str | None, name: str | None, remote_command: str | None,
+             back: str | None) -> None:
+    """Make the indiocdb with the dataset at PATH a peer for SITE, and share what each has.
+
+    PATH is a directory, or [USER@]HOST:PATH. If the peer has no such site yet, it is set up there with its
+    dataset at PATH. Everything of the site is shared, protected material included.
+    """
+    from . import peers
+    work = _service().work(say=_tell())
+    try:
+        added = peers.add(work, site_name, path, remote_site, name, remote_command, back)
+    finally:
+        _clear()
+        for w in work.warnings:
+            _note(w)
+    for s in added.shared:
+        _note(str(s))
+    _note(f"{added.peer.name} is a peer for {site_name}: indiocdb peers sync {added.peer.name}")
+    if added.one_way:
+        _note(f"it can't reach this instance, so pull and push from here only ({added.one_way})")
+
+
+@peer_group.command("list")
+@json_option
+def peer_list(as_json: bool) -> None:
+    """List the peers."""
+    from . import peers
+    found = peers.chosen(_service().work(), [])
+    if as_json:
+        _json([{"name": p.name, "site": s.name, "remote_site": p.site or s.name, "path": p.path} for s, p in found])
+        return
+    for s, p in found:
+        click.echo(f"{p.name}  {s.name}  {p.path}" + (f"  ({p.site} there)" if p.site else ""))
+
+
+@peer_group.command("remove")
+@click.argument("name")
+@click.option("--site", "site_name", help="Only for this site.")
+def peer_remove(name: str, site_name: str | None) -> None:
+    """Forget a peer here. What was shared stays, and the peer isn't told."""
+    from . import peers
+    _note(f"{name} is no longer a peer for {', '.join(peers.remove(_service().work(), name, site_name))}")
+
+
+def _share(names: tuple[str, ...], site_name: str | None, content: bool, pull: bool, push: bool) -> None:
+    from . import peers
+    service, bad = _service(), 0
+    pairs = peers.chosen(service.work(), names, site_name)
+    if not pairs:
+        _note("there are no peers; see: indiocdb peer add")
+    for site, peer in pairs:
+        work = service.work(say=_tell())
+        try:
+            told = [str(s) for s in peers.share(work, site, peer, pull, push, content)]
+        except IndiocdbError as exc:  # the others may do
+            bad += 1
+            told = [f"{peer.name} {site.name}: {exc}"]
+        _clear()
+        for line in [*work.warnings, *told]:
+            _note(line)
+    if bad:
+        raise IndiocdbError(f"{bad} of {len(pairs)} did not work")
+
+
+share_options = _together(
+    click.argument("names", metavar="[all|NAME]...", nargs=-1),
+    click.option("--site", "site_name", help="Only this site."),
+    click.option("--files", "content", is_flag=True, help="Also copy the files' content; else 'get' does when asked."))
+
+
+@peer_group.command("pull")
+@share_options
+def peer_pull(names: tuple[str, ...], site_name: str | None, content: bool) -> None:
+    """Bring here what peers have (default: all)."""
+    _share(names, site_name, content, True, False)
+
+
+@peer_group.command("push")
+@share_options
+def peer_push(names: tuple[str, ...], site_name: str | None, content: bool) -> None:
+    """Take to peers what is here (default: all)."""
+    _share(names, site_name, content, False, True)
+
+
+@peer_group.command("sync")
+@share_options
+def peer_sync(names: tuple[str, ...], site_name: str | None, content: bool) -> None:
+    """Pull from peers, then push to them (default: all)."""
+    _share(names, site_name, content, True, True)
+
+
+@main.command("peer-serve", hidden=True)
+def peer_serve() -> None:
+    """Answer a peer's requests on standard input (run by the peer)."""
+    from .peers import serve
+    serve()
+
+
 # -- retrieval -------------------------------------------------------------------------------------------
 
 

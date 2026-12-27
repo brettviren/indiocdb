@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 from .. import IndiocdbError
 from ..backends import annex
-from ..config import Config, SiteConfig
+from ..config import Config, SiteConfig, own_command
 from ..db import transaction
 from ..query.dates import now_iso
 from ..text import store
@@ -72,6 +72,7 @@ def index(conn: sqlite3.Connection, site: SiteConfig, config: Config, full: bool
     head = annex.head(top) if annex.is_dataset(top) else None
     if head is None:
         return Stats()
+    annex.sign(top, own_command(config))
     since = conn.execute("SELECT indexed_commit FROM site WHERE site_id = ?", (site_id,)).fetchone()[0]
     full = full or since is None
     if since == head and not full:

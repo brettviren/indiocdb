@@ -2,7 +2,7 @@
 
 A personal catalog of the [DocDB](https://github.com/DocDB/DocDB) and [Indico](https://getindico.io) sites you can sign in to. It fetches only what you ask for, keeps it in [git-annex](https://git-annex.branchable.com) datasets, and lets you list, search and subscribe to it across all the sites: by command line, web page, terminal UI, RSS, iCal or JSON.
 
-See [indiocdb-design.md](indiocdb-design.md) for how it works and why.
+See the [how-tos](docs/howtos/README.md) for particular tasks, and [indiocdb-design.md](indiocdb-design.md) for how it works and why.
 
 ## Install
 
@@ -76,6 +76,17 @@ indiocdb view export today --format ics -o today.ics
 
 `export` leaves out protected records unless you say `--include-protected`.
 
+## Peers
+
+Instances on other computers, or of other accounts, can share a site: its records and files, the texts read from them, summaries and vectors.
+
+```
+indiocdb peer add bnl-indico hokum:/srv/bv/annexes/bnl-indico
+indiocdb peers sync all           # or: pull, push
+```
+
+A peer gets the protected material too. See [the how-to](docs/howtos/share-datasets.md).
+
 ## People
 
 Accounts at different sites are joined when they share an e-mail address or a full name that is not ambiguous. `indiocdb people suggest --ask` goes through the others. `people separate` undoes a wrong join, and it stays undone. `people export` gives your decisions to a colleague.
@@ -134,3 +145,12 @@ uv run pytest -n 8                 # against fake sites and real git-annex repos
 uv run ruff check
 uv run python tools/probe.py       # read-only questions to real sites (design, section 16)
 ```
+
+To release a version, set it in `pyproject.toml` and `src/indiocdb/__init__.py` (a test compares them), commit, and tag the commit:
+
+```
+git tag -a v0.2.0 -m "indiocdb 0.2.0"
+git push origin master v0.2.0
+```
+
+If peers of the old and the new version can't understand each other, change `PROTOCOL` in `src/indiocdb/peers.py` too.

@@ -27,7 +27,8 @@ def facts(conn: sqlite3.Connection, record_id: int) -> tuple[str, str]:
 
 
 def put(conn: sqlite3.Connection, record_id: int, source: str, units: list[Unit], *, tool: str, input_hash: str,
-        file_id: int | None = None, fidelity: str = "exact", size: int = CHUNK_CHARS) -> bool:
+        file_id: int | None = None, fidelity: str = "exact", size: int = CHUNK_CHARS,
+        made_at: str | None = None) -> bool:
     """Keep a text of a record (or of its file) in place of the one there; whether anything changed."""
     old = conn.execute("SELECT text_id, tool, input_hash FROM text WHERE record_id = ? AND coalesce(file_id, 0) = ? "
                        "AND source = ?", (record_id, file_id or 0, source)).fetchone()
@@ -40,7 +41,7 @@ def put(conn: sqlite3.Connection, record_id: int, source: str, units: list[Unit]
         text_id = conn.execute(
             "INSERT INTO text (record_id, file_id, source, tool, input_hash, fidelity, made_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (record_id, file_id, source, tool, input_hash, fidelity, now_iso())).lastrowid
+            (record_id, file_id, source, tool, input_hash, fidelity, made_at or now_iso())).lastrowid
         for seq, u in enumerate(units):
             unit_id = conn.execute(
                 "INSERT INTO unit (text_id, seq, kind, label, page, anchor, heading, body) VALUES (?,?,?,?,?,?,?,?)",

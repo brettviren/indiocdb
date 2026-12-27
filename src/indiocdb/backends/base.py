@@ -87,6 +87,10 @@ class Backend(ABC):
     def taxa(self, progress: Progress = quiet) -> Asked:
         """Bring the site's taxonomy (not its records) into the dataset."""
 
+    @abstractmethod
+    def pages(self) -> None:
+        """Make the pages (HTML) of the dataset again from its records, and stage them."""
+
     def _not_ours(self, url: str) -> IndiocdbError:
         return IndiocdbError(f"{url} is not a page of {self.site.name} ({self.site.url}) that names records")
 

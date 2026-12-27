@@ -66,6 +66,17 @@ def refresh_presence(conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
     return present
 
 
+def refresh_site(conn: sqlite3.Connection, site: str) -> int:
+    """The same for all files of a site, whose content something else may have brought; how many had changed."""
+    n = 0
+    for row in conn.execute("SELECT f.*, s.name AS site, s.dataset FROM file f JOIN record r USING (record_id) "
+                            "JOIN site s USING (site_id) WHERE s.name = ? AND f.path IS NOT NULL", (site,)).fetchall():
+        if bool(row["present"]) != annex.is_present(Path(row["dataset"]) / row["path"]):
+            refresh_presence(conn, row)
+            n += 1
+    return n
+
+
 def _move(work: Work, file_ids: list[int], command, want: bool, verb: str) -> Moved:
     out = Moved()
     by_site: dict[tuple[str, str], list[sqlite3.Row]] = defaultdict(list)

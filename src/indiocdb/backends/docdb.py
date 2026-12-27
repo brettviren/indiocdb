@@ -97,6 +97,12 @@ class DocDB(Backend):
             return Selector("changed")
         raise self._not_ours(url)
 
+    def pages(self) -> None:
+        try:
+            ingest.rerender(self.top, [self.prefix])
+        except ERRORS as exc:
+            raise IndiocdbError(str(exc)) from None
+
     # -- documents
 
     def _params(self, selector: Selector, since: date | None, until: date | None) -> dict:

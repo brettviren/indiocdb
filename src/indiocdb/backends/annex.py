@@ -14,6 +14,7 @@ import re
 import subprocess
 import tempfile
 from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 from .. import IndiocdbError
@@ -196,3 +197,108 @@ def get(top: Path, paths: list[str], each: Callable[[str, str | None], None]) ->
 def drop(top: Path, paths: list[str], each: Callable[[str, str | None], None]) -> None:
     """Free files' content; git-annex first checks that the site still has it."""
     _batch(top, ["drop"], paths, each)
+
+
+# -- peers ----------------------------------------------------------------------------------
+
+
+def sign(top: Path, command: str) -> None:
+    """Note in the dataset which command runs the indiocdb whose it is, for a peer that knows only the dataset."""
+    if run(top, "config", "--local", "--get", "indiocdb.command", check=False).strip() != command:
+        run(top, "config", "--local", "indiocdb.command", command, check=False)
+
+
+def branch(top: Path) -> str:
+    return run(top, "symbolic-ref", "--short", "HEAD").strip()
+
+
+def add_remote(top: Path, name: str, url: str, uuid: str, shell: str | None = None) -> None:
+    """Add a peer's dataset as a git remote, or see that it is there."""
+    have = run(top, "config", "--get", f"remote.{name}.url", check=False).strip()
+    if have and have != url:
+        raise IndiocdbError(f"{top} has a git remote {name} already, of {have}: give the peer another --name")
+    if run(top, "config", "--get", f"remote.{name}.annex-externaltype", check=False).strip():
+        raise IndiocdbError(f"{top} has a special remote {name}: give the peer another --name")
+    if not have:
+        run(top, "remote", "add", "--no-tags", name, url)
+    settings = {"annex-uuid": uuid}
+    if shell:  # over ssh: less than the 200 of the site itself, so asked before it
+        settings |= {"annex-cost": "150", "annex-shell": shell, "annex-ssh-options": "-o ConnectTimeout=10"}
+    for k, v in settings.items():
+        run(top, "config", f"remote.{name}.{k}", v)
+
+
+@dataclass
+class _Special:
+    """A special remote that git-annex knows of, enabled here (with a section of .git/config) or not."""
+
+    uuid: str
+    name: str
+    url: str
+    section: str | None
+
+
+def _specials(top: Path, kind: str) -> list[_Special]:
+    """The special remotes of a kind."""
+    sections = {}
+    for line in run(top, "config", "--get-regexp", r"^remote\..*\.annex-uuid$", check=False).splitlines():
+        key, _, uuid = line.partition(" ")
+        if run(top, "config", "--get", key.removesuffix("uuid") + "externaltype", check=False).strip():
+            sections[uuid.strip()] = key.removeprefix("remote.").removesuffix(".annex-uuid")
+    out = []
+    for line in run(top, "cat-file", "-p", "git-annex:remote.log", check=False).splitlines():
+        uuid, _, rest = line.partition(" ")
+        f = dict(x.split("=", 1) for x in rest.split() if "=" in x)
+        if f.get("type") == "external" and f.get("externaltype") == kind:
+            out.append(_Special(uuid, f.get("name", uuid), f.get("url", "").rstrip("/"), sections.get(uuid)))
+    return out
+
+
+def join_specials(top: Path, kind: str, url: str) -> list[str]:
+    """Make the special remotes of a site usable together, after another dataset's were merged in.
+
+    Each dataset that was made by fetching has a special remote of its own for the site, all of one name, which
+    nothing could then be told by.  So where there are several, each is named by its UUID too: all peers come to
+    the same names.  None keeps the old name, since git-annex goes on knowing the one that is enabled here by the
+    name it had when it was verified.  Those not enabled here are, since files may be known on them only.
+    Returns what the user has to see to.
+    """
+    found = _specials(top, kind)
+    for s in found:
+        if len(found) > 1 and not s.name.endswith(f"-{s.uuid[:8]}"):
+            new = f"{s.name}-{s.uuid[:8]}"
+            run(top, "annex", "renameremote", s.uuid, new)
+            run(top, "annex", "describe", s.uuid, new)  # which is shown, and was the old name
+    found = _specials(top, kind)
+    told = []
+    for s in found:
+        if s.section and s.section != s.name:
+            run(top, "config", "--rename-section", f"remote.{s.section}", f"remote.{s.name}")
+        if not s.section:
+            if s.url != url:
+                told.append(f"the peer's special remote {s.name} is of {s.url}, not {url}, and was not enabled; if "
+                            f"you want it: git -C {top} annex enableremote {s.name}")
+                continue
+            run(top, "annex", "enableremote", s.name)
+        verified = run(top, "config", "--get", f"remote.{s.name}.annex-verified", check=False).strip()
+        if verified in ("manual", "automatic") and not _verify(top, s.name, kind, url):
+            told.append(f"the special remote {s.name} is not what the settings of the site say; look at it "
+                        f"with: git -C {top} annex verifyremote {s.name}")
+    return told
+
+
+def _verify(top: Path, name: str, kind: str, url: str) -> bool:
+    """Tell git-annex that a special remote set up elsewhere is safe, if it is.
+
+    git-annex uses none that nobody looked at: it could be a place where files leak to.  What to look at is
+    whether it is the site that the user's own settings name, and nothing more; only then is it said to be safe,
+    by the ID that git-annex gave with just that configuration.
+    """
+    said = run(top, "annex", "verifyremote", name, check=False)
+    given = dict(x.split("=", 1) for line in said.splitlines() for x in line.split() if re.match(r"^[a-z]+=", x))
+    number = re.search(r"--safe (\S+)", said)
+    expected = {"type": "external", "externaltype": kind, "encryption": "none", "url": url}
+    if not number or {k: v.rstrip("/") for k, v in given.items() if k not in ("autoenable", "name")} != expected:
+        return False
+    run(top, "annex", "verifyremote", name, "--safe", number[1])
+    return True
